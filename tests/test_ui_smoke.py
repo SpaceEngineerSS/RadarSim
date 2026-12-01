@@ -20,10 +20,10 @@ SCENARIOS = Path(__file__).parents[1] / "radarsim" / "scenarios"
 
 @pytest.fixture(scope="module")
 def app():
+    # Settings live in the sandbox set up by conftest.py, never in the user's own.
     QSettings("RadarSim", "RadarSim").clear()
     application = ensure_application()
     yield application
-    QSettings("RadarSim", "RadarSim").clear()
 
 
 def spin(app, condition=lambda: False, timeout=5.0):

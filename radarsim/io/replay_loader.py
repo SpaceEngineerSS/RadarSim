@@ -32,6 +32,9 @@ import numpy as np
 
 from radarsim.physics.geometry import polar_from_enu
 
+# A target counts as present this long before its first and after its last sample [s].
+SAMPLE_TOLERANCE_S = 0.5
+
 
 def _parse_target_id(raw: Any) -> Union[int, str]:
     """Normalize a recorded target ID: integers stay integers, others stay text."""
@@ -357,8 +360,6 @@ class ReplayLoader:
         Returns:
             SimulationState with all targets at time t
         """
-        i0, i1, alpha = self._find_time_indices(t)
-
         # Find measurements near this time
         measurement_lookup: Dict[Union[int, str], Dict[str, Any]] = {}
         if self._measurements and len(self._measurements["time"]) > 0:
@@ -386,21 +387,19 @@ class ReplayLoader:
             if positions is None or len(positions) == 0:
                 continue
 
-            # Find indices for this target's data
-            n_pos = len(positions)
-            i0_clamped = min(i0, n_pos - 1)
-            i1_clamped = min(i1, n_pos - 1)
+            # Each target has its own time column (t, x, y, z): one released or
+            # added later than the others is absent before its first sample.
+            times = positions[:, 0]
+            if t < times[0] - SAMPLE_TOLERANCE_S or t > times[-1] + SAMPLE_TOLERANCE_S:
+                continue
+            i1 = int(np.clip(np.searchsorted(times, t), 1, len(times) - 1)) if len(times) > 1 else 0
+            i0 = max(i1 - 1, 0)
+            span = times[i1] - times[i0]
+            alpha = float(np.clip((t - times[i0]) / span, 0.0, 1.0)) if span > 0.0 else 0.0
+            position = positions[i0, 1:4] + alpha * (positions[i1, 1:4] - positions[i0, 1:4])
 
-            # Interpolate position (columns: t, x, y, z)
-            pos0 = positions[i0_clamped, 1:4]
-            pos1 = positions[i1_clamped, 1:4]
-            position = pos0 + alpha * (pos1 - pos0)
-
-            # Get velocity
-            if velocities is not None and len(velocities) > 0:
-                vel0 = velocities[min(i0_clamped, len(velocities) - 1), 1:4]
-                vel1 = velocities[min(i1_clamped, len(velocities) - 1), 1:4]
-                velocity = vel0 + alpha * (vel1 - vel0)
+            if velocities is not None and len(velocities) == len(positions):
+                velocity = velocities[i0, 1:4] + alpha * (velocities[i1, 1:4] - velocities[i0, 1:4])
             else:
                 velocity = np.zeros(3)
 

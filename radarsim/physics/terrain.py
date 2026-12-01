@@ -119,6 +119,11 @@ def _fractal_noise(
 # Gaussian half-width of explicit mountain peaks [m].
 MOUNTAIN_PEAK_SIGMA_M = 10000.0
 
+# Line-of-sight rays are sampled about every LOS_STEP_M of ground range.
+LOS_STEP_M = 250.0
+LOS_MIN_STEPS = 100
+LOS_MAX_STEPS = 4000
+
 
 @numba.jit(nopython=True, cache=True)
 def _terrain_height(
@@ -268,8 +273,6 @@ class TerrainMap:
         self._peaks = np.array(self.config.mountain_peaks, dtype=np.float64).reshape(-1, 3)
 
         # Cache for performance
-        self._elevation_cache: dict = {}
-        self._cache_max_size = 10000
 
     def get_elevation(self, x: float, y: float) -> float:
         """
@@ -285,12 +288,7 @@ class TerrainMap:
         Returns:
             Terrain elevation [m] above sea level
         """
-        # Check cache
-        cache_key = (int(x / 100), int(y / 100))  # 100m resolution cache
-        if cache_key in self._elevation_cache:
-            return self._elevation_cache[cache_key]
-
-        total_height = float(
+        return float(
             _terrain_height(
                 float(x),
                 float(y),
@@ -304,14 +302,8 @@ class TerrainMap:
             )
         )
 
-        # Cache result
-        if len(self._elevation_cache) < self._cache_max_size:
-            self._elevation_cache[cache_key] = total_height
-
-        return total_height
-
     def check_line_of_sight(
-        self, radar_pos: np.ndarray, target_pos: np.ndarray, num_steps: int = 100
+        self, radar_pos: np.ndarray, target_pos: np.ndarray, num_steps: Optional[int] = None
     ) -> Tuple[bool, Optional[float], Optional[Tuple[float, float]]]:
         """
         Check if line-of-sight is clear between radar and target.
@@ -322,7 +314,7 @@ class TerrainMap:
         Args:
             radar_pos: Radar position [x, y, z] in meters
             target_pos: Target position [x, y, z] in meters
-            num_steps: Number of ray steps (higher = more accurate)
+            num_steps: Number of ray steps (default: one every LOS_STEP_M of path)
 
         Returns:
             Tuple of (is_visible, block_range_m, block_position):
@@ -340,6 +332,10 @@ class TerrainMap:
             radar_pos = np.array([radar_pos[0], radar_pos[1], 0.0])
         if len(target_pos) == 2:
             target_pos = np.array([target_pos[0], target_pos[1], 0.0])
+
+        if num_steps is None:
+            ground_range = float(np.hypot(target_pos[0] - radar_pos[0], target_pos[1] - radar_pos[1]))
+            num_steps = int(np.clip(np.ceil(ground_range / LOS_STEP_M), LOS_MIN_STEPS, LOS_MAX_STEPS))
 
         is_visible, block_range, block_x, block_y = _check_los_raycast(
             radar_pos[0],
@@ -424,10 +420,6 @@ class TerrainMap:
         target_horizon = np.sqrt(2 * Re * max(0, target_altitude_m))
 
         return radar_horizon + target_horizon
-
-    def clear_cache(self) -> None:
-        """Clear elevation cache to free memory."""
-        self._elevation_cache.clear()
 
 
 # =============================================================================

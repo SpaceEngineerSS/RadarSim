@@ -84,10 +84,17 @@ def _swerling1_pd(snr_linear: float, threshold: float, n_pulses: int) -> float:
         return float(np.exp(-threshold / (1.0 + snr_linear)))
     a = 1.0 + 1.0 / (n_pulses * snr_linear)
     n = n_pulses - 1
-    return float(
-        special.gammaincc(n, threshold)
-        + a**n * special.gammainc(n, threshold / a) * np.exp(-threshold / (1.0 + n_pulses * snr_linear))
-    )
+    # a**n overflows at low SNR while P(n, T/a) underflows; their product is finite,
+    # so the second term is assembled from logarithms.
+    x = threshold / a
+    lower = special.gammainc(n, x)
+    if lower > 0.0:
+        log_lower = np.log(lower)
+    else:
+        # Leading term of the series P(n, x) = x^n e^-x / Gamma(n+1) (1 + O(x)).
+        log_lower = n * np.log(x) - x - special.gammaln(n + 1)
+    log_term = n * np.log(a) + log_lower - threshold / (1.0 + n_pulses * snr_linear)
+    return float(special.gammaincc(n, threshold) + np.exp(log_term))
 
 
 _LEGENDRE_NODES, _LEGENDRE_WEIGHTS = np.polynomial.legendre.leggauss(96)
@@ -117,6 +124,9 @@ def _mixture_pd(snr_linear: float, threshold: float, n_pulses: int, gamma_shape:
 @functools.lru_cache(maxsize=4096)
 def _pd_cached(snr_db: float, pfa: float, swerling_case: int, n_pulses: int) -> float:
     snr_linear = 10.0 ** (snr_db / 10.0)
+    if n_pulses * snr_linear < 1e-9:
+        # No signal to speak of: the detector fires at its false-alarm rate.
+        return float(pfa)
     threshold = float(special.gammainccinv(n_pulses, pfa))
     if swerling_case == 0:
         pd = stats.ncx2.sf(2.0 * threshold, 2 * n_pulses, 2.0 * n_pulses * snr_linear)

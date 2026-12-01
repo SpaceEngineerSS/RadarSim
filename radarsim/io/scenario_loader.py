@@ -32,7 +32,7 @@ import numpy as np
 import yaml
 
 from radarsim.io.scenario_schema import validate
-from radarsim.physics.constants import BOLTZMANN_CONSTANT
+from radarsim.physics.radar_equation import noise_power_watts
 
 # Jammer ERP used when a scenario enables ECM without specifying power; matches the
 # Target default so loader-built and directly-built targets behave the same.
@@ -132,7 +132,7 @@ class RadarConfig:
     pulse_width_s: float
     noise_figure_db: float
     receiver_bandwidth_hz: float
-    system_temperature_k: float
+    antenna_temperature_k: float
     receiver_full_scale_dbm: float
     system_losses_db: float
     polarization_tilt_deg: float
@@ -158,7 +158,7 @@ class RadarConfig:
             "prf_hz": self.prf_hz,
             "pulse_width_s": self.pulse_width_s,
             "receiver_bandwidth_hz": self.receiver_bandwidth_hz,
-            "system_temperature_k": self.system_temperature_k,
+            "antenna_temperature_k": self.antenna_temperature_k,
         }
         invalid = [name for name, value in positive.items() if value <= 0.0]
         if invalid:
@@ -425,16 +425,19 @@ class ScenarioLoader:
         receiver = radar.get("receiver") or {}
         pulse_width_s = float(radar.get("pulse_width_s", 1e-6))
         bandwidth_hz = float(receiver.get("bandwidth_hz", 1.0 / pulse_width_s))
-        temperature_k = float(receiver.get("system_temperature_k", 290.0))
+        # "system_temperature_k" is the pre-5.0 name of the same quantity.
+        temperature_k = float(
+            receiver.get("antenna_temperature_k", receiver.get("system_temperature_k", 290.0))
+        )
         noise_figure_db = float(receiver.get("noise_figure_db", 4.0))
 
         if "full_scale_dbm" in receiver:
             full_scale_dbm = float(receiver["full_scale_dbm"])
         elif "dynamic_range_db" in receiver:
-            # Full scale = thermal noise floor k*T*B*F plus the dynamic range.
+            # Full scale = thermal noise floor k*Ts*B plus the dynamic range.
             noise_dbm = 10.0 * np.log10(
-                BOLTZMANN_CONSTANT * temperature_k * bandwidth_hz * 1e3
-            ) + noise_figure_db
+                noise_power_watts(temperature_k, bandwidth_hz, noise_figure_db) * 1e3
+            )
             full_scale_dbm = noise_dbm + float(receiver["dynamic_range_db"])
         else:
             full_scale_dbm = -20.0
@@ -459,7 +462,7 @@ class ScenarioLoader:
             pulse_width_s=pulse_width_s,
             noise_figure_db=noise_figure_db,
             receiver_bandwidth_hz=bandwidth_hz,
-            system_temperature_k=temperature_k,
+            antenna_temperature_k=temperature_k,
             receiver_full_scale_dbm=full_scale_dbm,
             system_losses_db=float(radar.get("system_losses_db", 4.0)),
             polarization_tilt_deg=float(antenna.get("polarization_tilt_deg", 0.0)),
@@ -735,7 +738,7 @@ class ScenarioLoader:
             pulse_width_s=rc.pulse_width_s,
             receiver_bandwidth_hz=rc.receiver_bandwidth_hz,
             noise_figure_db=rc.noise_figure_db,
-            system_temperature_k=rc.system_temperature_k,
+            antenna_temperature_k=rc.antenna_temperature_k,
             system_losses_db=rc.system_losses_db,
             polarization_tilt_deg=rc.polarization_tilt_deg,
             sidelobe_level_db=rc.sidelobe_db,

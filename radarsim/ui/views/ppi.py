@@ -184,6 +184,11 @@ class PPIView(ScopeView):
         self._track_labels.clear()
         self._last_frame = None
 
+    def ingest(self, frame: FrameState) -> None:
+        for plot in frame.plots:
+            mx, my = _xy_km(plot.position)
+            self._plots.append((mx, my, plot.time))
+
     def render(self, frame: FrameState, extrapolate_s: float) -> None:
         p = palette()
         radar = frame.radar
@@ -195,13 +200,7 @@ class PPIView(ScopeView):
         r_max = self.max_range_km
         revisit = 60.0 / radar.scan_rate_rpm if radar.scan_type == "circular" and radar.scan_rate_rpm > 0 else 4.0
         self._persistence_s = max(revisit, 2.0)
-
-        if frame is not self._last_frame:
-            for target in frame.targets:
-                if target.measured_position is not None:
-                    mx, my = _xy_km(target.measured_position)
-                    self._plots.append((mx, my, frame.time))
-            self._last_frame = frame
+        self._last_frame = frame
 
         # Sector limits
         if radar.scan_type == "sector":

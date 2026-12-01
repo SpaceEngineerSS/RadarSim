@@ -125,7 +125,11 @@ class CoveragePanel(QWidget):
         if self.c.engine is None:
             return
         params = self.probe.values()
-        probe = self.c.call(probe_engine)
+        try:
+            probe = self.c.call(probe_engine)
+        except Exception as exc:
+            self.result.setText(str(exc))
+            return
         self.run.setEnabled(False)
         self.result.setText(tr("Computing…"))
         signals = _Signals()
@@ -200,14 +204,18 @@ class MonteCarloPanel(QWidget):
         params = self.probe.values()
         ranges = np.linspace(params["max_range_m"] / self.points.value(), params["max_range_m"], int(self.points.value()))
         looks = int(self.looks.value())
-        probe = self.c.call(probe_engine)
+        try:
+            probe = self.c.call(probe_engine)
+        except Exception as exc:
+            self.c.notice.emit(str(exc), "error")
+            return
         self.run.setEnabled(False)
         self.progress.setVisible(True)
         self.progress.setRange(0, len(ranges))
         signals = _Signals()
         signals.progress.connect(lambda done, total: self.progress.setValue(done))
         signals.done.connect(self._show)
-        signals.failed.connect(lambda m: self.run.setEnabled(True))
+        signals.failed.connect(self._failed)
 
         def work(s):
             return monte_carlo_pd(
@@ -217,6 +225,11 @@ class MonteCarloPanel(QWidget):
 
         self._pool.start(_Job(work, signals))
         self._signals = signals
+
+    def _failed(self, message: str) -> None:
+        self.run.setEnabled(True)
+        self.progress.setVisible(False)
+        self.c.notice.emit(message, "error")
 
     def _show(self, result) -> None:
         self.run.setEnabled(True)

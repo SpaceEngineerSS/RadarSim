@@ -8,6 +8,7 @@ objects. Widgets never touch the engine.
 
 import json
 import logging
+import zlib
 from dataclasses import replace
 from pathlib import Path
 from typing import Callable, List, Optional
@@ -19,7 +20,14 @@ from radarsim.io.exporter import export_scenario_to_yaml
 from radarsim.io.replay_loader import ReplayLoader
 from radarsim.io.scenario_loader import ScenarioLoader
 from radarsim.physics.geometry import polar_from_enu
-from radarsim.simulation.frame import C_LIGHT, FrameState, RadarFrame, TargetFrame
+from radarsim.simulation.frame import (
+    C_LIGHT,
+    FrameState,
+    PlotFrame,
+    RadarFrame,
+    TargetFrame,
+    build_frame,
+)
 from radarsim.simulation.recorder import FlightRecorder
 
 from .thread_manager import SimulationThread
@@ -36,6 +44,8 @@ class SimulationController(QObject):
     notice = Signal(str, str)  # text, kind ("info", "ok", "warning", "error")
     recording_changed = Signal(bool)
     replay_position = Signal(float, float)  # time, duration
+    settings_changed = Signal()  # the engine refused or altered a setting: re-read it
+    dirty_changed = Signal(bool)  # the scene differs from the file it came from
 
     def __init__(self, output_dir: Path, parent: Optional[QObject] = None):
         super().__init__(parent)
@@ -50,6 +60,8 @@ class SimulationController(QObject):
         self._recorder: Optional[FlightRecorder] = None
         self._replay: Optional[ReplayLoader] = None
         self._replay_time = 0.0
+        self._resume_after_replay = False
+        self._dirty = False
         self._replay_timer = QTimer(self)
         self._replay_timer.setInterval(33)
         self._replay_timer.timeout.connect(self._advance_replay)
@@ -69,9 +81,25 @@ class SimulationController(QObject):
             self.notice.emit(warning, "warning")
         return True
 
-    def reload(self) -> None:
-        if self.scenario_path:
-            self.load_scenario(self.scenario_path)
+    def restart(self) -> None:
+        """Rewind to t = 0 keeping the scene and settings as they are now."""
+        self.submit(lambda engine: engine.reset())
+        self.refresh()
+
+    def refresh(self) -> None:
+        """Publish the engine's present state at once (used while paused)."""
+        if self.engine is None or self._replay is not None:
+            return
+        self._on_frame(self.call(lambda engine: build_frame(engine, engine.dt)))
+
+    @property
+    def dirty(self) -> bool:
+        return self._dirty
+
+    def _set_dirty(self, dirty: bool) -> None:
+        if dirty != self._dirty:
+            self._dirty = dirty
+            self.dirty_changed.emit(dirty)
 
     def new_scenario(self) -> None:
         """Empty scene around a default S-band surveillance radar."""
@@ -97,6 +125,7 @@ class SimulationController(QObject):
         self._stop_thread()
         self.engine, self.config, self.scenario_path = engine, loader.get_config(), path
         self.latest = None
+        self._set_dirty(False)
         self.scenario_loaded.emit(self.config)
         self._start_thread()
 
@@ -130,7 +159,8 @@ class SimulationController(QObject):
             return target_id
 
         target_id = self.call(apply)
-        self.submit(lambda engine: None)  # publish the edited scene while paused
+        self._set_dirty(True)
+        self.refresh()
         return target_id
 
     def edit_object(self, target_id: int, fields: dict) -> None:
@@ -170,6 +200,7 @@ class SimulationController(QObject):
             engine._initial_target_states[target_id] = _copy.deepcopy(state)
 
         self.submit(apply)
+        self._set_dirty(True)
 
     def remove_object(self, target_id: int) -> None:
         def apply(engine):
@@ -177,8 +208,10 @@ class SimulationController(QObject):
             engine.state.remove_target(target_id)
             engine._initial_target_states.pop(target_id, None)
             engine._last_looks.pop(target_id, None)
+            engine.pending_looks.pop(target_id, None)
 
         self.submit(apply)
+        self._set_dirty(True)
 
     def export_report(self, path: str) -> bool:
         from radarsim.io.report import build_report, write_report
@@ -207,6 +240,9 @@ class SimulationController(QObject):
             self.notice.emit(f"Could not save scenario: {exc}", "error")
             return False
         self.notice.emit(f"Scenario saved to {Path(path).name}" if ok else "Could not save scenario", "ok" if ok else "error")
+        if ok:
+            self.scenario_path = path
+            self._set_dirty(False)
         return bool(ok)
 
     # ----------------------------------------------------------------- running
@@ -307,15 +343,16 @@ class SimulationController(QObject):
     def set_radar(self, **values) -> None:
         """Set radar attributes by name (SI units)."""
 
+        names = {"beamwidth_az_rad": "beamwidth_rad"}
+
         def apply(engine):
             radar = engine.radar
+            before = {key: getattr(radar, names.get(key, key)) for key in values}
             for key, value in values.items():
-                if key == "beamwidth_az_rad":
-                    radar.beamwidth_rad = value
-                elif key == "beamwidth_el_rad":
-                    radar.beamwidth_el_rad = value
-                else:
-                    setattr(radar, key, value)
+                setattr(radar, names.get(key, key), value)
+            self._undo_if_invalid(
+                engine, lambda: [setattr(radar, names.get(k, k), v) for k, v in before.items()]
+            )
 
         self.submit(apply)
 
@@ -323,10 +360,22 @@ class SimulationController(QObject):
         """Set engine attributes by name (clutter_enabled, mti_enabled, ...)."""
 
         def apply(engine):
+            before = {key: getattr(engine, key) for key in values}
             for key, value in values.items():
                 setattr(engine, key, value)
+            self._undo_if_invalid(
+                engine, lambda: [setattr(engine, k, v) for k, v in before.items()]
+            )
 
         self.submit(apply)
+
+    def _undo_if_invalid(self, engine, undo: Callable) -> None:
+        """Runs on the simulation thread right after a setting was applied."""
+        problems = engine.configuration_problems()
+        if problems:
+            undo()
+            self.notice.emit(problems[0], "warning")
+            self.settings_changed.emit()
 
     def set_cfar(self, cfar_type: Optional[str], reference_cells: int = 16) -> None:
         from radarsim.simulation.engine import CFARConfig
@@ -339,6 +388,7 @@ class SimulationController(QObject):
 
     def set_pulse_doppler(self, enabled: bool, mti_order: int = 0) -> None:
         self.submit(lambda engine: engine.set_pulse_doppler_mode(enabled, 64, None, mti_order))
+        self.settings_changed.emit()
 
     def set_include_rd_map(self, include: bool) -> None:
         if self.thread:
@@ -349,20 +399,30 @@ class SimulationController(QObject):
     def start_recording(self) -> None:
         if self._recorder is not None or self.engine is None:
             return
-        self.output_dir.mkdir(parents=True, exist_ok=True)
-        self._recorder = FlightRecorder(output_dir=str(self.output_dir))
-        radar = self.engine.radar
-        self._recorder.start_recording(
-            {
+
+        def describe(engine) -> dict:
+            radar = engine.radar
+            return {
                 "radar_frequency_hz": float(radar.frequency_hz),
                 "radar_power_watts": float(radar.power_watts),
                 "radar_gain_db": float(radar.antenna_gain_db),
                 "radar_position_m": json.dumps([float(v) for v in radar.position]),
                 "scan_rate_rpm": float(radar.scan_rate_rpm),
                 "beamwidth_deg": float(np.degrees(radar.beamwidth_rad)),
-                "scenario": self.config.name if self.config else "",
             }
-        )
+
+        try:
+            self.output_dir.mkdir(parents=True, exist_ok=True)
+            recorder = FlightRecorder(output_dir=str(self.output_dir))
+            recorder.start_recording(
+                {**self.call(describe), "scenario": self.config.name if self.config else ""}
+            )
+        except Exception as exc:
+            logger.exception("Recording could not start")
+            self.notice.emit(f"Could not start recording: {exc}", "error")
+            self.recording_changed.emit(False)
+            return
+        self._recorder = recorder
         self.recording_changed.emit(True)
         self.notice.emit("Recording started", "info")
 
@@ -370,7 +430,12 @@ class SimulationController(QObject):
         recorder, self._recorder = self._recorder, None
         if recorder is None:
             return None
-        path = recorder.stop_recording()
+        try:
+            path = recorder.stop_recording()
+        except Exception as exc:
+            logger.exception("Recording could not be written")
+            self.notice.emit(f"Could not save the recording: {exc}", "error")
+            path = None
         self.recording_changed.emit(False)
         if path:
             self.notice.emit(f"Recording saved: {Path(path).name}", "ok")
@@ -389,6 +454,11 @@ class SimulationController(QObject):
             self.notice.emit(f"Could not open recording: {exc}", "error")
             return False
         self.stop_recording()
+        if self._replay is not None:
+            self._replay_timer.stop()
+            self._replay.close()
+        else:
+            self._resume_after_replay = not self._paused
         if self.thread:
             self.thread.pause()
         self._replay = replay
@@ -404,9 +474,12 @@ class SimulationController(QObject):
         self._replay_timer.stop()
         self._replay.close()
         self._replay = None
-        if restart and self.thread and not self._paused:
+        if restart and self.thread and self._resume_after_replay:
+            self._paused = False
             self.thread.resume()
         self.mode_changed.emit("paused" if self._paused else "live")
+        if restart:
+            self.refresh()
 
     @property
     def replaying(self) -> bool:
@@ -425,11 +498,23 @@ class SimulationController(QObject):
         self._emit_replay_frame()
 
     def _emit_replay_frame(self) -> None:
-        state = self._replay.get_state_at_time(self._replay_time)
-        frame = _frame_from_replay(state, self._replay, self.latest)
+        try:
+            state = self._replay.get_state_at_time(self._replay_time)
+            frame = _frame_from_replay(state, self._replay, self.latest)
+        except Exception as exc:
+            logger.exception("Replay failed")
+            self.notice.emit(f"The recording could not be played: {exc}", "error")
+            self.close_replay()
+            return
         self.latest = frame
         self.frame.emit(frame)
         self.replay_position.emit(self._replay_time, self._replay.duration)
+
+
+def _stable_id(target_id) -> int:
+    """Integer id for a recorded target; the same in every run, unlike ``hash``."""
+    text = str(target_id)
+    return int(text) if text.isdigit() else zlib.crc32(text.encode("utf-8")) % 100_000
 
 
 def _record_dict(frame: FrameState) -> dict:
@@ -489,7 +574,7 @@ def _frame_from_replay(state, replay: ReplayLoader, template: Optional[FrameStat
         rng, az, el = polar_from_enu(position - np.asarray(radar_position))
         targets.append(
             TargetFrame(
-                target_id=int(t.target_id) if str(t.target_id).isdigit() else hash(t.target_id) % 100000,
+                target_id=_stable_id(t.target_id),
                 name=t.name,
                 target_type=t.target_type,
                 affiliation=getattr(t, "affiliation", "unknown"),
@@ -510,6 +595,8 @@ def _frame_from_replay(state, replay: ReplayLoader, template: Optional[FrameStat
                 last_look_detected=bool(t.is_detected),
                 last_look_time=float(state.time) if t.is_detected else float("nan"),
                 measured_position=tuple(float(v) for v in position) if t.is_detected else None,
+                swerling_case=1,
+                turn_rate=0.0,
                 masked=False,
                 jammer_active=bool(t.has_jammer),
                 ecm_type="",
@@ -525,4 +612,9 @@ def _frame_from_replay(state, replay: ReplayLoader, template: Optional[FrameStat
         tracks=(),
         false_targets=(),
         events=(),
+        plots=tuple(
+            PlotFrame(float(state.time), t.target_id, t.position, t.range_m, t.azimuth, t.snr_db)
+            for t in targets
+            if t.detected
+        ),
     )

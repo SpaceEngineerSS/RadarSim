@@ -495,7 +495,7 @@ class Radar:
         pulse_width_s: float = 1e-6,
         receiver_bandwidth_hz: float = None,
         noise_figure_db: float = 4.0,
-        system_temperature_k: float = 290.0,
+        antenna_temperature_k: float = 290.0,
         system_losses_db: float = 4.0,
         polarization_tilt_deg: float = 0.0,
         sidelobe_level_db: float = -30.0,
@@ -522,7 +522,8 @@ class Radar:
             pulse_width_s: Transmitted pulse width [s]
             receiver_bandwidth_hz: Equivalent receiver noise bandwidth [Hz]
             noise_figure_db: Receiver noise figure [dB]
-            system_temperature_k: Receiver system temperature [K]
+            antenna_temperature_k: Antenna noise temperature Ta [K]; the system
+                noise temperature is Ta + 290 (F - 1)
             system_losses_db: Combined transmit and receive losses [dB]
             polarization_tilt_deg: Polarization tilt relative to horizontal [degrees]
             sidelobe_level_db: One-way peak sidelobe level relative to the main beam [dB]
@@ -537,7 +538,7 @@ class Radar:
             "beamwidth_deg": beamwidth_deg,
             "prf_hz": prf_hz,
             "pulse_width_s": pulse_width_s,
-            "system_temperature_k": system_temperature_k,
+            "antenna_temperature_k": antenna_temperature_k,
         }
         for name, value in positive_parameters.items():
             if not np.isfinite(value) or value <= 0.0:
@@ -577,7 +578,7 @@ class Radar:
         self.pulse_width_s = pulse_width_s
         self.receiver_bandwidth_hz = receiver_bandwidth_hz
         self.noise_figure_db = noise_figure_db
-        self.system_temperature_k = system_temperature_k
+        self.antenna_temperature_k = antenna_temperature_k
         self.system_losses_db = system_losses_db
         self.polarization_tilt_deg = polarization_tilt_deg
         self.sidelobe_level_db = sidelobe_level_db
@@ -758,7 +759,7 @@ class Radar:
             "pulse_width_s": self.pulse_width_s,
             "receiver_bandwidth_hz": self.receiver_bandwidth_hz,
             "noise_figure_db": self.noise_figure_db,
-            "system_temperature_k": self.system_temperature_k,
+            "antenna_temperature_k": self.antenna_temperature_k,
             "system_losses_db": self.system_losses_db,
             "polarization_tilt_deg": self.polarization_tilt_deg,
             "sidelobe_level_db": self.sidelobe_level_db,

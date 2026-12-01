@@ -142,11 +142,13 @@ class Inspector(QWidget):
         if not self.edit_name.hasFocus():
             self.edit_name.setText(target.name)
         self.edit_affiliation.set_data_silent(target.affiliation)
+        self.edit_swerling.set_data_silent(target.swerling_case)
         for field, value in (
             (self.edit_rcs, target.rcs_m2),
             (self.edit_altitude, target.altitude),
             (self.edit_speed, target.speed),
             (self.edit_heading, np.degrees(target.heading) % 360),
+            (self.edit_turn, np.degrees(target.turn_rate)),
         ):
             if not field.hasFocus():
                 field.set_si(value)

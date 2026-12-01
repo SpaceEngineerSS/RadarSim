@@ -58,16 +58,30 @@ class TargetFrame:
     rcs_m2: float
     snr_db: float  # last look
     pd: float  # last look
-    looked_at: bool  # beam swept the target this step
-    detected: bool  # detected this step
+    looked_at: bool  # beam swept the target since the previous frame
+    detected: bool  # that look detected it
     last_look_detected: bool  # outcome of the most recent look
     last_look_time: float  # simulation time of that look (nan before the first)
-    measured_position: Optional[Vec3]  # ENU plot of this step's detection
+    measured_position: Optional[Vec3]  # ENU plot of that detection
+    swerling_case: int
+    turn_rate: float  # rad/s, positive clockwise seen from above
     masked: bool
     jammer_active: bool
     ecm_type: str
     jammer_loss_db: float
     clutter_loss_db: float
+
+
+@dataclass(frozen=True)
+class PlotFrame:
+    """One detection as the radar measured it."""
+
+    time: float
+    target_id: int  # truth association, for analysis only
+    position: Vec3  # measured, ENU
+    range_m: float
+    azimuth: float
+    snr_db: float
 
 
 @dataclass(frozen=True)
@@ -109,6 +123,7 @@ class FrameState:
     tracks: Tuple[TrackFrame, ...]
     false_targets: Tuple[FalseTargetFrame, ...]
     events: Tuple[SimEvent, ...]
+    plots: Tuple[PlotFrame, ...] = ()  # every detection since the previous frame
     rd_map: Optional[RangeDopplerFrame] = None
     looks: int = 0
     detections: int = 0
@@ -125,8 +140,20 @@ def _vec(values) -> tuple:
     return tuple(float(v) for v in values)
 
 
+def _measured_position(radar_position, look) -> Vec3:
+    offset = enu_from_polar(
+        look.measured_range_m, look.measured_azimuth_rad, look.measured_elevation_rad
+    )
+    return _vec(radar_position + offset)
+
+
 def build_frame(engine, dt: float, include_rd_map: bool = True) -> FrameState:
-    """Snapshot ``engine`` after a step (call from the thread that owns it)."""
+    """
+    Snapshot ``engine`` after a step (call from the thread that owns it).
+
+    Several steps may run between two frames; the looks and detections made
+    in all of them are reported, and the engine's pending lists are emptied.
+    """
     radar = engine.radar
     radar_frame = RadarFrame(
         name=str(radar.radar_id),
@@ -147,18 +174,29 @@ def build_frame(engine, dt: float, include_rd_map: bool = True) -> FrameState:
         range_resolution_m=C_LIGHT * engine.compressed_pulse_width_s / 2.0,
     )
 
+    pending_looks = dict(engine.pending_looks)
+    plots = tuple(
+        PlotFrame(
+            time=float(look.time),
+            target_id=int(look.target_id),
+            position=_measured_position(radar.position, look),
+            range_m=float(look.measured_range_m),
+            azimuth=float(look.measured_azimuth_rad),
+            snr_db=float(look.snr_db),
+        )
+        for look in engine.pending_plots
+    )
+    engine.pending_looks.clear()
+    engine.pending_plots.clear()
+
     targets = []
     for target in engine.active_targets:
         geom = radar.calculate_target_geometry(target.position, target.velocity)
         look = engine._last_looks.get(target.target_id)
-        looked = bool(look is not None and look.illuminated and look.time == engine.current_time)
-        detected = bool(looked and look.is_detected)
-        measured = None
-        if detected:
-            offset = enu_from_polar(
-                look.measured_range_m, look.measured_azimuth_rad, look.measured_elevation_rad
-            )
-            measured = _vec(radar.position + offset)
+        recent = pending_looks.get(target.target_id)
+        looked = recent is not None
+        detected = bool(looked and recent.is_detected)
+        measured = _measured_position(radar.position, recent) if detected else None
         targets.append(
             TargetFrame(
                 target_id=target.target_id,
@@ -182,6 +220,8 @@ def build_frame(engine, dt: float, include_rd_map: bool = True) -> FrameState:
                 last_look_detected=bool(look.is_detected) if look is not None else False,
                 last_look_time=float(look.time) if look is not None and look.illuminated else float("nan"),
                 measured_position=measured,
+                swerling_case=int(target.swerling_model.value),
+                turn_rate=float(target.turn_rate_rad_s),
                 masked=bool(look.terrain_masked) if look is not None else False,
                 jammer_active=bool(target.has_jammer and target.jammer_active and engine.ecm_active),
                 ecm_type=engine.effective_ecm_type(target) if target.has_jammer else "",
@@ -236,6 +276,7 @@ def build_frame(engine, dt: float, include_rd_map: bool = True) -> FrameState:
         tracks=tuple(tracks),
         false_targets=false_targets,
         events=tuple(engine.events),
+        plots=plots,
         rd_map=rd_frame,
         looks=int(engine.log.total_opportunities),
         detections=int(engine.log.total_detections),

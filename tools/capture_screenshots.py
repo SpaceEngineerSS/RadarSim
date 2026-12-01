@@ -14,7 +14,16 @@ from pathlib import Path
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import QSettings  # noqa: E402
+import tempfile  # noqa: E402
+
+from PySide6.QtCore import QSettings, QStandardPaths  # noqa: E402
+
+# Work on throw-away settings so the shots start from defaults and the user's
+# own window layout and last scenario are left alone.
+_SANDBOX = tempfile.mkdtemp(prefix="radarsim-shots-")
+QStandardPaths.setTestModeEnabled(True)
+QSettings.setDefaultFormat(QSettings.Format.IniFormat)
+QSettings.setPath(QSettings.Format.IniFormat, QSettings.Scope.UserScope, _SANDBOX)
 
 from radarsim.io.scenario_loader import resolve_scenario  # noqa: E402
 from radarsim.ui.main_window import MainWindow, ensure_application  # noqa: E402

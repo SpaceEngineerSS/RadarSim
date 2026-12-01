@@ -22,6 +22,7 @@ import numpy as np
 
 from radarsim.physics.atmospheric import ITU_R_P676
 from radarsim.physics.clutter import ClutterModel
+from radarsim.physics.constants import SPEED_OF_LIGHT
 from radarsim.physics.ecm import (
     DRFMConfig,
     DRFMJammer,
@@ -271,6 +272,26 @@ class CFARConfig:
 # Oh-1992 bare-soil model validity: 10-70 deg incidence = 20-80 deg grazing.
 OH1992_MIN_GRAZING_RAD = np.radians(20.0)
 OH1992_MAX_GRAZING_RAD = np.radians(80.0)
+# Frequency and roughness limits of the same model (Oh, Sarabandi & Ulaby 1992).
+OH1992_MIN_FREQUENCY_GHZ = 1.0
+OH1992_MAX_FREQUENCY_GHZ = 10.0
+OH1992_MIN_KS = 0.1
+OH1992_MAX_KS = 6.0
+
+# Band of the NRL sea-reflectivity model (Gregers-Hansen & Mital 2012).
+NRL_MIN_FREQUENCY_GHZ = 0.5
+NRL_MAX_FREQUENCY_GHZ = 35.0
+
+# A jammer renews its false targets at this interval [s].
+FALSE_TARGET_REFRESH_S = 1.0
+
+# Detections kept for the display between two frames.
+PENDING_PLOT_LIMIT = 4096
+
+
+def _is_water(terrain_type: str) -> bool:
+    name = terrain_type.lower()
+    return "sea" in name or "water" in name
 
 
 class SimulationEngine:
@@ -374,7 +395,7 @@ class SimulationEngine:
         self.radar = radar
         self.targets = targets or []
         self.dt = dt
-        self.seed = seed
+        self._seed = seed
         self.rng = np.random.default_rng(seed)
         self.scan_gated_detection = scan_gated_detection
         self.rain_height_m = rain_height_m
@@ -469,21 +490,13 @@ class SimulationEngine:
         self.sea_state = sea_state
         self.rain_rate_mm_hr = rain_rate_mm_hr
         self.receiver_full_scale_dbm = receiver_full_scale_dbm
-        self.receiver_full_scale_power_watts = 1e-3 * 10.0 ** (
-            receiver_full_scale_dbm / 10.0
-        )
         self.ground_model = ground_model
         self.land_gamma_db = land_gamma_db
         self.ground_relative_permittivity = ground_relative_permittivity
         self.ground_rms_height_m = ground_rms_height_m
-        if enable_clutter and (
-            "sea" in terrain_type.lower() or "water" in terrain_type.lower()
-        ):
-            frequency_ghz = radar.frequency_hz / 1e9
-            if not 0.5 <= frequency_ghz <= 35.0:
-                raise ValueError(
-                    "NRL sea clutter model requires radar frequency from 0.5 to 35 GHz"
-                )
+        problems = self.configuration_problems()
+        if problems:
+            raise ValueError("; ".join(problems))
 
         # MTI: Moving Target Indication - filters slow/stationary targets
         self.mti_enabled = False
@@ -500,9 +513,6 @@ class SimulationEngine:
         # Frame counter for throttled signal processing and display updates
         self._frame_count = 0
 
-        # Store pulse width for rain volume clutter calculation
-        self._pulse_width_s = radar.pulse_width_s
-
         # Pulse-Doppler processing
         self.pulse_doppler_enabled = False
         self._pd_processor: Optional[PulseDopplerProcessor] = None
@@ -510,6 +520,62 @@ class SimulationEngine:
         self._pd_mti_order = 0  # MTI canceller order
         self._pd_n_pulses = 64  # Coherent pulses per CPI
         self._pd_prf_hz = radar.prf_hz
+        self._pd_key: Tuple[float, float, float] = (0.0, 0.0, 0.0)
+        # Looks and plots made since the last frame was built (see frame.build_frame)
+        self.pending_looks: Dict[int, DetectionResult] = {}
+        self.pending_plots: collections.deque[DetectionResult] = collections.deque(
+            maxlen=PENDING_PLOT_LIMIT
+        )
+        self._last_false_generation: Dict[int, float] = {}
+        self._burned_through: set = set()
+        self._warned_models: set = set()
+
+    @property
+    def seed(self) -> Optional[int]:
+        """Seed of the random generator; assigning it restarts the random stream."""
+        return self._seed
+
+    @seed.setter
+    def seed(self, value: Optional[int]) -> None:
+        self._seed = value
+        self.rng = np.random.default_rng(value)
+
+    @property
+    def receiver_full_scale_power_watts(self) -> float:
+        return 1e-3 * 10.0 ** (self.receiver_full_scale_dbm / 10.0)
+
+    def configuration_problems(self) -> List[str]:
+        """
+        Reasons the current settings fall outside a model's validity range.
+
+        Empty when everything is usable. The GUI calls this after each change and
+        undoes a change that produces a problem; ``step`` never raises for these.
+        """
+        problems: List[str] = []
+        frequency_ghz = self.radar.frequency_hz / 1e9
+        if self.clutter_enabled:
+            surfaces = {self.terrain_type} | {s.terrain_type for s in self.clutter_sectors}
+            if any(_is_water(name) for name in surfaces) and not (
+                NRL_MIN_FREQUENCY_GHZ <= frequency_ghz <= NRL_MAX_FREQUENCY_GHZ
+            ):
+                problems.append(
+                    "The NRL sea-clutter model covers 0.5 to 35 GHz; "
+                    f"the radar is at {frequency_ghz:.2f} GHz"
+                )
+        if not 0.0 < self.probability_false_alarm < 1.0:
+            problems.append("The false-alarm probability must lie between 0 and 1")
+        if self.pulses_integrated < 1:
+            problems.append("At least one pulse must be integrated")
+        return problems
+
+    def _oh1992_applicable(self, frequency_ghz: float, grazing_rad: float) -> bool:
+        """Oh et al. (1992): 1-10 GHz, 20-80 deg grazing, 0.1 <= ks <= 6."""
+        if not OH1992_MIN_GRAZING_RAD <= grazing_rad <= OH1992_MAX_GRAZING_RAD:
+            return False
+        if not OH1992_MIN_FREQUENCY_GHZ <= frequency_ghz <= OH1992_MAX_FREQUENCY_GHZ:
+            return False
+        ks = 2.0 * np.pi * frequency_ghz * 1e9 / SPEED_OF_LIGHT * self.ground_rms_height_m
+        return OH1992_MIN_KS <= ks <= OH1992_MAX_KS
 
     def add_target(self, target: Target) -> None:
         """Add a target to the simulation."""
@@ -546,12 +612,13 @@ class SimulationEngine:
         self._pd_mti_order = mti_order
 
         if self.pulse_doppler_enabled:
+            self._pd_key = (prf_hz, self.radar.pulse_width_s, self.radar.frequency_hz)
             self._pd_processor = PulseDopplerProcessor(
                 prf_hz=prf_hz,
                 n_pulses=n_pulses,
                 n_range_bins=512,
                 bandwidth_hz=5e6,
-                pulse_width_s=self._pulse_width_s,
+                pulse_width_s=self.radar.pulse_width_s,
                 frequency_hz=self.radar.frequency_hz,
                 mti_order=mti_order,
                 window_type="hamming",
@@ -572,6 +639,11 @@ class SimulationEngine:
         """
         if not self.pulse_doppler_enabled or self._pd_processor is None:
             return
+        if self._pd_key != (self.radar.prf_hz, self.radar.pulse_width_s, self.radar.frequency_hz):
+            # The radar was retuned: rebuild the processor for the new waveform.
+            self.set_pulse_doppler_mode(
+                True, self._pd_n_pulses, self.radar.prf_hz, self._pd_mti_order
+            )
 
         # Throttle PD processing to every 5th frame (~6 Hz at 30 FPS)
         if self._frame_count % 5 != 0:
@@ -676,6 +748,7 @@ class SimulationEngine:
         # Clear false targets when ECM is deactivated
         if not active:
             self.false_targets = []
+            self._last_false_generation = {}
             self.ecm_activation_time = 0.0
             for jammer in self._drfm_jammers.values():
                 jammer.deactivate()
@@ -926,7 +999,10 @@ class SimulationEngine:
                 f"{target.name} jamming costs {result.jammer_loss_db:.0f} dB",
                 target_id=tid,
             )
-        if jammed and result.is_detected and tid not in self._detected_last_look:
+        if not jammed:
+            self._burned_through.discard(tid)
+        elif result.is_detected and tid not in self._burned_through:
+            self._burned_through.add(tid)
             self._emit(
                 EventKind.BURN_THROUGH,
                 f"Burn-through on {target.name} at {result.true_range_m / 1000:.1f} km",
@@ -962,8 +1038,7 @@ class SimulationEngine:
     def _clutter_velocity_spread_mps(self, terrain_type: str) -> float:
         if self.clutter_velocity_spread_mps is not None:
             return self.clutter_velocity_spread_mps
-        is_water = "sea" in terrain_type.lower() or "water" in terrain_type.lower()
-        return SEA_CLUTTER_SIGMA_V_MPS if is_water else LAND_CLUTTER_SIGMA_V_MPS
+        return SEA_CLUTTER_SIGMA_V_MPS if _is_water(terrain_type) else LAND_CLUTTER_SIGMA_V_MPS
 
     def _surface_class(self, azimuth_rad: float, range_m: float) -> Tuple[str, float]:
         """Terrain type and sigma0 adjustment of the surface cell at (az, range)."""
@@ -1170,9 +1245,21 @@ class SimulationEngine:
                 terrain_type, sigma0_adjustment_db = self._surface_class(
                     geom["azimuth_rad"], range_m
                 )
-                is_water = "sea" in terrain_type.lower() or "water" in terrain_type.lower()
+                is_water = _is_water(terrain_type)
 
-                if is_water:
+                if is_water and not NRL_MIN_FREQUENCY_GHZ <= freq_ghz <= NRL_MAX_FREQUENCY_GHZ:
+                    # Outside the NRL model's band there is no sea reflectivity to
+                    # use; the look goes ahead without it and the log says so.
+                    model_grazing = geometric_grazing
+                    sigma_h_db = sigma_v_db = -np.inf
+                    surface_clutter_model = "sea_out_of_band"
+                    if surface_clutter_model not in self._warned_models:
+                        self._warned_models.add(surface_clutter_model)
+                        self._emit(
+                            EventKind.MODEL_LIMIT,
+                            f"Sea clutter ignored: {freq_ghz:.2f} GHz is outside 0.5-35 GHz",
+                        )
+                elif is_water:
                     model_grazing = np.clip(
                         geometric_grazing, np.radians(0.1), np.radians(60.0)
                     )
@@ -1189,11 +1276,11 @@ class SimulationEngine:
                         polarization="VV",
                     )
                     surface_clutter_model = "nrl_five_parameter"
-                elif self.ground_model == "oh1992" and (
-                    OH1992_MIN_GRAZING_RAD <= geometric_grazing <= OH1992_MAX_GRAZING_RAD
+                elif self.ground_model == "oh1992" and self._oh1992_applicable(
+                    freq_ghz, geometric_grazing
                 ):
-                    # Oh-1992 is only defined for 10-70 deg incidence; outside that
-                    # domain the constant-gamma branch below is used instead.
+                    # Outside the Oh-1992 domain (frequency, incidence, roughness)
+                    # the constant-gamma branch below is used instead.
                     model_grazing = geometric_grazing
                     sigma_h_db = ClutterModel.bare_soil_oh1992_sigma0(
                         model_grazing,
@@ -1227,7 +1314,9 @@ class SimulationEngine:
                     10.0 ** (sigma_h_db / 10.0) * np.cos(tilt) ** 2
                     + 10.0 ** (sigma_v_db / 10.0) * np.sin(tilt) ** 2
                 ) * 10.0 ** (sigma0_adjustment_db / 10.0)
-                surface_sigma0_db = float(10.0 * np.log10(sigma0_linear))
+                surface_sigma0_db = (
+                    float(10.0 * np.log10(sigma0_linear)) if sigma0_linear > 0.0 else None
+                )
                 surface_cell_area_m2 = ClutterModel.surface_resolution_cell_area(
                     range_m,
                     self.compressed_pulse_width_s,
@@ -1426,6 +1515,9 @@ class SimulationEngine:
 
             if illuminated:
                 self._look_events(target, result)
+                self.pending_looks[target.target_id] = result
+                if is_detected:
+                    self.pending_plots.append(result)
             results.append(result)
             self._last_looks[target.target_id] = result
             if illuminated:
@@ -1435,13 +1527,15 @@ class SimulationEngine:
             self.state.snr_values[target.target_id] = snr_db
             self.state.terrain_masked[target.target_id] = terrain_masked
 
-            # 3. ECM false targets, generated at most once per second
-            if self.ecm_active and target.jammer_active:
-                time_since_activation = self.current_time - self.ecm_activation_time
-                should_generate = int(time_since_activation) != int(
-                    time_since_activation - dt
-                )
-                if should_generate or len(self.false_targets) == 0:
+        # 3. ECM false targets: each jammer refreshes its own once per second,
+        #    whether or not the beam is on it.
+        if self.ecm_active:
+            for target in self.active_targets:
+                if not target.jammer_active:
+                    continue
+                last = self._last_false_generation.get(target.target_id)
+                if last is None or self.current_time - last >= FALSE_TARGET_REFRESH_S - 1e-9:
+                    self._last_false_generation[target.target_id] = self.current_time
                     self.false_targets.extend(self.generate_ecm_false_targets(target))
 
         # Enforce FIFO cap on false targets
@@ -1507,7 +1601,8 @@ class SimulationEngine:
         return self.log
 
     def reset(self) -> None:
-        """Restore the initial scenario state (kinematics, ECM, tracks, RNG)."""
+        """Rewind to t = 0 (kinematics, jammer timelines, tracks, RNG); settings stay."""
+        was_jamming = self.ecm_active
         self.radar.state = copy.deepcopy(self._initial_radar_state)
         self.radar.antenna_azimuth = self._initial_antenna_azimuth
         self.radar.previous_antenna_azimuth = self._initial_antenna_azimuth
@@ -1543,8 +1638,16 @@ class SimulationEngine:
         self._masked_targets = set()
         self._jammed_targets = set()
         self._track_status = {}
+        self.pending_looks = {}
+        self.pending_plots.clear()
+        self._last_false_generation = {}
+        self._burned_through = set()
+        self._warned_models = set()
         if self.track_manager is not None:
             self.track_manager.clear()
+        if was_jamming:
+            # Rewinding restarts the jammers; it does not switch them off.
+            self.set_ecm_mode(True, self.ecm_type)
 
     def _calculate_pd(
         self,
@@ -1596,7 +1699,7 @@ class SimulationEngine:
             system_losses_tx=self.radar.system_losses_db / 2.0,
             system_losses_rx=self.radar.system_losses_db / 2.0,
             noise_figure=self.radar.noise_figure_db,
-            temperature=self.radar.system_temperature_k,
+            temperature=self.radar.antenna_temperature_k,
             pulse_width=self.radar.pulse_width_s,
             prf=self.radar.prf_hz,
             noise_bandwidth=self.radar.receiver_bandwidth_hz,

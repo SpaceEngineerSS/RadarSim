@@ -38,7 +38,7 @@ class RadarParameters:
         system_losses_tx: Transmit system losses [dB]
         system_losses_rx: Receive system losses [dB]
         noise_figure: Receiver noise figure [dB]
-        temperature: System temperature [K]
+        temperature: Antenna noise temperature Ta [K]
         pulse_width: Pulse width [s]
         prf: Pulse Repetition Frequency [Hz]
         beamwidth_az: Azimuth 3dB beamwidth [rad]
@@ -152,12 +152,15 @@ def _calculate_noise_power_jit(
     temperature: float, bandwidth: float, noise_figure_linear: float
 ) -> float:
     """
-    JIT-compiled thermal noise power (Eq. 2.4, Skolnik 3rd Ed.)
+    Thermal noise power referred to the receiver input, Pn = k * Ts * B.
 
-    Pn = k * T * B * F
+    The system noise temperature is the antenna temperature plus the receiver's
+    own contribution, Ts = Ta + T0 (F - 1), with T0 = 290 K by the definition of
+    the noise figure F (Blake 1980, Sec. 4.1; Skolnik 2008, Sec. 2.5). For
+    Ta = T0 this is the familiar k T0 B F.
 
     Args:
-        temperature: System temperature [K]
+        temperature: Antenna noise temperature Ta [K]
         bandwidth: Noise bandwidth [Hz]
         noise_figure_linear: Noise figure [linear]
 
@@ -165,7 +168,8 @@ def _calculate_noise_power_jit(
         Noise power [W]
     """
     k = 1.380649e-23  # Boltzmann constant
-    return k * temperature * bandwidth * noise_figure_linear
+    system_temperature = temperature + 290.0 * (noise_figure_linear - 1.0)
+    return k * system_temperature * bandwidth
 
 
 @numba.jit(nopython=True, cache=True)
@@ -279,6 +283,20 @@ def _calculate_detection_range_jit(
 # =============================================================================
 
 
+def system_noise_temperature(antenna_temperature_k: float, noise_figure_db: float) -> float:
+    """Ts = Ta + T0 (F - 1) [K] (Blake 1980, Sec. 4.1)."""
+    return antenna_temperature_k + STANDARD_TEMPERATURE * (10.0 ** (noise_figure_db / 10.0) - 1.0)
+
+
+def noise_power_watts(
+    antenna_temperature_k: float, bandwidth_hz: float, noise_figure_db: float
+) -> float:
+    """Receiver noise power k Ts B [W]."""
+    return _calculate_noise_power_jit(
+        antenna_temperature_k, bandwidth_hz, 10.0 ** (noise_figure_db / 10.0)
+    )
+
+
 def calculate_received_power(
     radar: RadarParameters, rcs: float, range_m: float, atmospheric_loss_db: float = 0.0
 ) -> float:
@@ -324,7 +342,7 @@ def calculate_snr(
     """
     Calculate Signal-to-Noise Ratio.
 
-    SNR = Pr / (k * T * B * F)
+    SNR = Pr / (k * Ts * B), Ts = Ta + T0 (F - 1)
 
     Args:
         radar: Radar system parameters

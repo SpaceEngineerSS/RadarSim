@@ -133,7 +133,15 @@ class NumberField(QDoubleSpinBox):
         self.setButtonSymbols(QDoubleSpinBox.ButtonSymbols.NoButtons)
         self.setKeyboardTracking(False)
         self.setMinimumWidth(104)
+        # The wheel belongs to the scrolling panel unless the field was clicked.
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.valueChanged.connect(lambda value: self.committed.emit(value * self._scale))
+
+    def wheelEvent(self, event) -> None:
+        if self.hasFocus():
+            super().wheelEvent(event)
+        else:
+            event.ignore()
 
     def set_si(self, value: float) -> None:
         """Show an SI value without emitting ``committed``."""
@@ -204,14 +212,24 @@ class ChoiceBox(QComboBox):
         super().__init__(parent)
         for text, data in items:
             self.addItem(text, data)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.currentIndexChanged.connect(lambda i: self.chosen.emit(self.itemData(i)))
 
-    def set_data_silent(self, data) -> None:
+    def wheelEvent(self, event) -> None:
+        if self.hasFocus():
+            super().wheelEvent(event)
+        else:
+            event.ignore()
+
+    def set_data_silent(self, data, label: Optional[str] = None) -> None:
+        """Select ``data``; a value that is not listed is added so it can be shown."""
         index = self.findData(data)
-        if index >= 0:
-            self.blockSignals(True)
-            self.setCurrentIndex(index)
-            self.blockSignals(False)
+        self.blockSignals(True)
+        if index < 0:
+            self.addItem(label if label is not None else str(data), data)
+            index = self.count() - 1
+        self.setCurrentIndex(index)
+        self.blockSignals(False)
 
 
 class Segmented(QWidget):

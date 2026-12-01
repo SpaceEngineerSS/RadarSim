@@ -20,6 +20,7 @@ class EventKind(Enum):
     UNMASKED = "unmasked"
     JAMMED = "jammed"  # noise jamming costs more than JAMMED_LOSS_DB
     BURN_THROUGH = "burn_through"  # detected while still being jammed
+    MODEL_LIMIT = "model_limit"  # a model was skipped outside its validity range
 
 
 # Jamming loss above which a look counts as jammed [dB].

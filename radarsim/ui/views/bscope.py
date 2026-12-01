@@ -63,6 +63,10 @@ class BScopeView(ScopeView):
         self._plots.clear()
         self._last_frame = None
 
+    def ingest(self, frame: FrameState) -> None:
+        for plot in frame.plots:
+            self._plots.append((np.degrees(plot.azimuth), plot.range_m / 1000, plot.time))
+
     def render(self, frame: FrameState, extrapolate_s: float) -> None:
         p = palette()
         radar = frame.radar
@@ -80,12 +84,6 @@ class BScopeView(ScopeView):
         self._beam.setRegion((az - half, az + half))
 
         origin = np.asarray(radar.position)
-        if frame is not self._last_frame:
-            for target in frame.targets:
-                if target.measured_position is not None:
-                    rng, a, _ = polar_from_enu(np.asarray(target.measured_position) - origin)
-                    self._plots.append((np.degrees(a), rng / 1000, frame.time))
-            self._last_frame = frame
         persistence = 4.0
         now = frame.time + extrapolate_s
         while self._plots and now - self._plots[0][2] > persistence:

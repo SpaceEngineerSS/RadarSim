@@ -27,6 +27,7 @@ from PySide6.QtWidgets import (
     QInputDialog,
     QLabel,
     QMainWindow,
+    QMessageBox,
     QPushButton,
     QScrollArea,
     QSplitter,
@@ -72,6 +73,14 @@ PROFILES = ("auto", "quality", "light")
 def scenarios_dir() -> Path:
     """Built-in scenarios shipped inside the package (also in frozen builds)."""
     return BUILTIN_SCENARIOS
+
+
+def user_scenarios_dir() -> Path:
+    """Where the user's own scenarios are saved by default."""
+    base = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.DocumentsLocation)
+    folder = Path(base or Path.home()) / "RadarSim"
+    folder.mkdir(parents=True, exist_ok=True)
+    return folder
 
 
 def data_dir() -> Path:
@@ -272,7 +281,7 @@ class MainWindow(QMainWindow):
         for path in sorted(scenarios_dir().glob("*.*")):
             if path.suffix.lower() in (".yaml", ".yml", ".json"):
                 act = QAction(path.stem.replace("_", " ").capitalize(), self)
-                act.triggered.connect(lambda _=False, p=str(path): self.controller.load_scenario(p))
+                act.triggered.connect(lambda _=False, p=str(path): self._load(p))
                 builtin.addAction(act)
         action(file_menu, tr("Save scenario as…"), self._save_scenario, "Ctrl+S")
         file_menu.addSeparator()
@@ -334,6 +343,8 @@ class MainWindow(QMainWindow):
         c.notice.connect(lambda text, kind: self.toasts.show(text, kind))
         c.recording_changed.connect(self._on_recording)
         c.replay_position.connect(self.transport.set_replay_position)
+        c.settings_changed.connect(self._resync_settings)
+        c.dirty_changed.connect(self._on_dirty)
         self.tabs.currentChanged.connect(self._on_tab)
         self.objects.target_selected.connect(self._select)
         for view in self.views.values():
@@ -372,10 +383,40 @@ class MainWindow(QMainWindow):
         if self.controller.scenario_path:
             self.settings.setValue("session/scenario", self.controller.scenario_path)
 
+    def _resync_settings(self) -> None:
+        if self.controller.engine is not None:
+            self.settings_panel.sync(self.controller.call(engine_snapshot))
+
+    def _on_dirty(self, dirty: bool) -> None:
+        name = self.controller.config.name if self.controller.config else ""
+        self.header.scenario.setText(f"{name} *" if dirty else name)
+
+    def _confirm_discard(self) -> bool:
+        """Ask before an action that would lose unsaved editor changes."""
+        if not self.controller.dirty:
+            return True
+        box = QMessageBox(self)
+        box.setWindowTitle(tr("Unsaved changes"))
+        box.setText(tr("The scenario has changes that are not saved."))
+        save = box.addButton(tr("Save…"), QMessageBox.ButtonRole.AcceptRole)
+        discard = box.addButton(tr("Discard"), QMessageBox.ButtonRole.DestructiveRole)
+        box.addButton(tr("Cancel"), QMessageBox.ButtonRole.RejectRole)
+        box.exec()
+        if box.clickedButton() is save:
+            return self._save_scenario()
+        return box.clickedButton() is discard
+
+    def _load(self, path: str) -> None:
+        if self._confirm_discard():
+            self.controller.load_scenario(path)
+
     def _on_frame(self, frame: FrameState) -> None:
         self._frame_received = time.perf_counter()
         if frame.events:
             self.event_log.add(frame.events)
+        if frame.plots:
+            for view in self.views.values():
+                view.ingest(frame)
         if getattr(self, "_fit_pending", False):
             self._fit_pending = False
             self.views["ppi"].fit_to(frame)
@@ -452,8 +493,10 @@ class MainWindow(QMainWindow):
 
     def _on_tab(self, index: int) -> None:
         self.stack.setCurrentIndex(index)
-        motion.fade_in(self.stack.currentWidget())
-        self.controller.set_include_rd_map(list(self.views)[index] == "rd")
+        key = list(self.views)[index]
+        if key != "3d":  # Qt cannot apply a graphics effect to an OpenGL widget
+            motion.fade_in(self.stack.currentWidget())
+        self.controller.set_include_rd_map(key == "rd")
 
     def _select(self, target_id: Optional[int]) -> None:
         self.selected_id = target_id
@@ -504,7 +547,10 @@ class MainWindow(QMainWindow):
         if self.controller.replaying:
             self.controller.seek(0.0)
         else:
-            self.controller.reload()
+            self.event_log.clear()
+            for view in self.views.values():
+                view.reset()
+            self.controller.restart()
 
     def _toggle_record(self, on: bool) -> None:
         if on:
@@ -545,6 +591,8 @@ class MainWindow(QMainWindow):
     # ----------------------------------------------------------------- files
 
     def _new_scenario(self) -> None:
+        if not self._confirm_discard():
+            return
         self.controller.new_scenario()
         if not self.editing:
             self.editor_action.trigger()
@@ -554,18 +602,22 @@ class MainWindow(QMainWindow):
             self, tr("Open scenario"), str(scenarios_dir()), tr("Scenarios (*.yaml *.yml *.json)")
         )
         if path:
-            self.controller.load_scenario(path)
+            self._load(path)
 
-    def _save_scenario(self) -> None:
-        start = self.controller.scenario_path or str(scenarios_dir() / "scenario.yaml")
-        path, _ = QFileDialog.getSaveFileName(self, tr("Save scenario"), str(Path(start).with_suffix(".yaml")),
+    def _save_scenario(self) -> bool:
+        current = self.controller.scenario_path
+        if current and scenarios_dir() not in Path(current).parents:
+            start = Path(current)
+        else:
+            # Built-in scenarios live inside the package, which may be read-only.
+            start = user_scenarios_dir() / (Path(current).name if current else "scenario.yaml")
+        path, _ = QFileDialog.getSaveFileName(self, tr("Save scenario"), str(start.with_suffix(".yaml")),
                                               tr("YAML scenario (*.yaml)"))
         if not path:
-            return
+            return False
         name, ok = QInputDialog.getText(self, tr("Scenario name"), tr("Name"),
                                         text=self.controller.config.name if self.controller.config else "")
-        if ok:
-            self.controller.export_scenario(path, name)
+        return bool(ok and self.controller.export_scenario(path, name))
 
     def _export_report(self) -> None:
         path, _ = QFileDialog.getSaveFileName(self, tr("Export report"), str(Path.home() / "radarsim_report.csv"),
@@ -644,6 +696,9 @@ class MainWindow(QMainWindow):
             self.vertical.setSizes([700, 0])
 
     def closeEvent(self, event) -> None:
+        if not self._confirm_discard():
+            event.ignore()
+            return
         self.settings.setValue("window/geometry", self.saveGeometry())
         self.settings.setValue("window/body", self.body.saveState())
         self.settings.setValue("window/vertical", self.vertical.saveState())

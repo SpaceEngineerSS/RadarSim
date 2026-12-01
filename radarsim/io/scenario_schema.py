@@ -51,7 +51,8 @@ SCHEMA: Dict[str, Any] = {
         "receiver": {
             "noise_figure_db": None,
             "bandwidth_hz": None,
-            "system_temperature_k": None,
+            "antenna_temperature_k": None,
+            "system_temperature_k": None,  # name used before 5.0
             "full_scale_dbm": None,
             "dynamic_range_db": None,
         },

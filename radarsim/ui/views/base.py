@@ -86,6 +86,9 @@ class ScopeView(QWidget):
         self.selected_id: Optional[int] = None
 
     # Subclasses implement these
+    def ingest(self, frame: FrameState) -> None:
+        """Take what must not be missed from every frame, shown or not (plots)."""
+
     def render(self, frame: FrameState, extrapolate_s: float) -> None:  # noqa: D401
         raise NotImplementedError
 

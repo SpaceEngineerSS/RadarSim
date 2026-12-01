@@ -136,7 +136,7 @@ def _radar(engine) -> Dict[str, Any]:
         "receiver": {
             "noise_figure_db": float(radar.noise_figure_db),
             "bandwidth_hz": float(radar.receiver_bandwidth_hz),
-            "system_temperature_k": float(radar.system_temperature_k),
+            "antenna_temperature_k": float(radar.antenna_temperature_k),
             "full_scale_dbm": float(engine.receiver_full_scale_dbm),
         },
         "position": _xyz(initial.position),

@@ -154,7 +154,7 @@ class SettingsPanel(QWidget):
             (self.pulse_doppler, "pulse_doppler"), (self.clutter, "clutter"), (self.ecm, "ecm"),
         ):
             switch.set_checked_silent(bool(values[key]))
-        self.pfa.set_data_silent(values["pfa"])
+        self.pfa.set_data_silent(values["pfa"], f"{values['pfa']:.1e}")
         self.cfar.set_data_silent(values["cfar"])
         self.terrain.set_data_silent(values["terrain_type"])
         self.ecm_type.set_data_silent(values["ecm_type"])
