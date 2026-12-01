@@ -56,6 +56,7 @@ from radarsim.physics.radar_equation import (
     RadarParameters,
     calculate_received_power,
     calculate_snr,
+    noise_power_watts,
 )
 from radarsim.physics.rain import ITU_R_P838
 from radarsim.physics.rcs import SwerlingModel
@@ -284,6 +285,9 @@ CLUTTER_PLOT_ID = -2
 
 # Range bins in which the clutter false-alarm rate is evaluated along a beam.
 CLUTTER_ALARM_RANGE_BINS = 24
+
+# Largest fast-time record of the range-Doppler map.
+PULSE_DOPPLER_MAX_RANGE_BINS = 2048
 
 # Noise and clutter plots drawn in one step at most; a guard against settings
 # that would bury the display and the tracker.
@@ -610,7 +614,7 @@ class SimulationEngine:
         self._pd_mti_order = 0  # MTI canceller order
         self._pd_n_pulses = 64  # Coherent pulses per CPI
         self._pd_prf_hz = radar.prf_hz
-        self._pd_key: Tuple[float, float, float] = (0.0, 0.0, 0.0)
+        self._pd_key: Tuple[float, ...] = ()
         # Looks and plots made since the last frame was built (see frame.build_frame)
         self.pending_looks: Dict[int, DetectionResult] = {}
         self.pending_plots: collections.deque[DetectionResult] = collections.deque(
@@ -714,14 +718,25 @@ class SimulationEngine:
         self._pd_mti_order = mti_order
 
         if self.pulse_doppler_enabled:
-            self._pd_key = (prf_hz, self.radar.pulse_width_s, self.radar.frequency_hz)
+            radar = self.radar
+            self._pd_key = self._pulse_doppler_key()
+            resolution_m = SPEED_OF_LIGHT / (2.0 * radar.receiver_bandwidth_hz)
+            reference_samples = int(round(radar.pulse_width_s * radar.receiver_bandwidth_hz))
             self._pd_processor = PulseDopplerProcessor(
                 prf_hz=prf_hz,
                 n_pulses=n_pulses,
-                n_range_bins=512,
-                bandwidth_hz=5e6,
-                pulse_width_s=self.radar.pulse_width_s,
-                frequency_hz=self.radar.frequency_hz,
+                # The whole unambiguous interval if it fits, else a window that
+                # follows the targets in the beam.
+                n_range_bins=int(
+                    np.clip(
+                        np.ceil(SPEED_OF_LIGHT / (2.0 * prf_hz) / resolution_m),
+                        max(64, 2 * reference_samples),
+                        PULSE_DOPPLER_MAX_RANGE_BINS,
+                    )
+                ),
+                bandwidth_hz=radar.receiver_bandwidth_hz,
+                pulse_width_s=radar.pulse_width_s,
+                frequency_hz=radar.frequency_hz,
                 mti_order=mti_order,
                 window_type="hamming",
             )
@@ -730,69 +745,145 @@ class SimulationEngine:
             self._pd_processor = None
             self._rd_map = None
 
+    def _pulse_doppler_key(self) -> Tuple[float, ...]:
+        radar = self.radar
+        return (radar.prf_hz, radar.pulse_width_s, radar.frequency_hz, radar.receiver_bandwidth_hz)
+
+    def _thermal_snr(self, look: DetectionResult) -> float:
+        """Per-pulse SNR against thermal noise alone, on the beam axis, from a look."""
+        return 10.0 ** (
+            (
+                look.snr_db
+                + look.surface_clutter_loss_db
+                + look.rain_clutter_loss_db
+                + look.jammer_loss_db
+                + look.receiver_clipping_loss_db
+                + look.beam_shape_loss_db
+                - look.mti_response_db
+            )
+            / 10.0
+        )
+
     def _run_pulse_doppler(self) -> None:
         """
-        Execute pulse-Doppler processing for targets in the antenna beam.
+        Form the range-Doppler map of the coherent interval the beam is on.
 
-        Only processes when the beam sweeps past targets (simulates
-        real radar dwell time). Updates the internal R-D map.
-
-        Reference: Richards (2005), Ch. 3-5
+        Echoes are synthesised at signal level for every target in or near the
+        main lobe, weighted by the two-way pattern, on top of receiver noise,
+        the noise jamming entering at this pointing angle and the surface
+        clutter of each range bin; the processor then compresses, cancels and
+        transforms them as a receiver would.
         """
         if not self.pulse_doppler_enabled or self._pd_processor is None:
             return
-        if self._pd_key != (self.radar.prf_hz, self.radar.pulse_width_s, self.radar.frequency_hz):
+        if self._pd_key != self._pulse_doppler_key():
             # The radar was retuned: rebuild the processor for the new waveform.
             self.set_pulse_doppler_mode(
                 True, self._pd_n_pulses, self.radar.prf_hz, self._pd_mti_order
             )
+        assert self._pd_processor is not None
 
-        # Throttle PD processing to every 5th frame (~6 Hz at 30 FPS)
+        # One map every fifth step is enough for the display.
         if self._frame_count % 5 != 0:
             return
+        radar = self.radar
+        processor = self._pd_processor
+        unambiguous = processor.max_unambiguous_range_m
 
-        # Collect targets within the antenna beam or nearby
-        ranges_m = []
-        velocities_mps = []
-        amplitudes = []
-
-        for target in self.targets:
-            geom = self.radar.calculate_target_geometry(
-                target.position, target.velocity
-            )
-            r_m = geom["range_m"]
-            if r_m < 100.0 or r_m > self._pd_processor.max_instrumented_range_m:
+        ranges_m, velocities_mps, snrs = [], [], []
+        for target in self.active_targets:
+            look = self._last_looks.get(target.target_id)
+            if look is None or look.terrain_masked:
                 continue
-
-            # Only targets inside the main lobe contribute to this CPI
-            az_diff = abs(wrap_to_pi(geom["azimuth_rad"] - self.radar.antenna_azimuth))
-            if az_diff > self.radar.beamwidth_rad:
+            geom = radar.calculate_target_geometry(target.position, target.velocity)
+            offset = wrap_to_pi(geom["azimuth_rad"] - radar.antenna_azimuth)
+            if abs(offset) > 2.0 * radar.beamwidth_rad or geom["range_m"] < 100.0:
                 continue
-
-            # Single-pulse SNR from the radar equation, coherently integrated
-            # over the CPI (gain N; the window loss is applied by the processor).
-            single_pulse_snr = max(
-                10 ** (self.state.snr_values.get(target.target_id, MASKED_SNR_DB) / 10.0),
-                1e-12,
-            )
-            amplitude = self._pd_processor.amplitude_for_output_snr(
-                single_pulse_snr * self._pd_processor.n_pulses
-            )
-
-            ranges_m.append(r_m)
+            two_way = gaussian_pattern_gain(offset, radar.beamwidth_rad, radar.sidelobe_level_db) ** 2
+            ranges_m.append(geom["range_m"])
             velocities_mps.append(geom["radial_velocity_mps"])
-            amplitudes.append(amplitude)
+            snrs.append(max(self._thermal_snr(look) * two_way, 1e-12))
 
-        # Always generate R-D map (with at least noise)
-        self._rd_map = self._pd_processor.process_cpi(
-            target_ranges_m=np.array(ranges_m) if ranges_m else np.array([]),
-            target_velocities_mps=np.array(velocities_mps)
-            if velocities_mps
-            else np.array([]),
-            target_amplitudes=np.array(amplitudes) if amplitudes else np.array([]),
-            noise_power=1.0,
-            seed=int(self.rng.integers(0, 2**31 - 1)),
+        # Open the receive window on the nearest echo if the map cannot hold
+        # the whole unambiguous interval.
+        span = (processor.n_range_bins - 1) * processor.range_sample_spacing_m
+        if span < unambiguous - processor.range_sample_spacing_m and ranges_m:
+            nearest = min(r % unambiguous for r in ranges_m)
+            start = float(np.clip(nearest - 0.2 * span, 0.0, unambiguous - span))
+            if not processor.range_start_m <= nearest <= processor.range_start_m + 0.8 * span:
+                processor.set_range_window(start)
+
+        noise_watts = noise_power_watts(
+            radar.antenna_temperature_k, radar.receiver_bandwidth_hz, radar.noise_figure_db
         )
+        jamming = self._jamming_power_watts(self._jammer_states(), radar.antenna_azimuth, 0.0)
+        noise_power = 1.0 + jamming / noise_watts
+        amplitudes = [
+            processor.amplitude_for_output_snr(snr * processor.n_pulses) for snr in snrs
+        ]
+
+        clutter_power = None
+        spread_hz = 0.0
+        clutter_doppler_hz = 0.0
+        if self.clutter_enabled:
+            clutter_power, spread_mps = self._clutter_to_noise_profile(
+                radar.antenna_azimuth, processor.range_axis_m
+            )
+            spread_hz = 2.0 * spread_mps / radar.wavelength
+            # A moving platform sees the surface close at its own speed along the beam.
+            along_beam = float(
+                radar.state.velocity[0] * np.sin(radar.antenna_azimuth)
+                + radar.state.velocity[1] * np.cos(radar.antenna_azimuth)
+            )
+            clutter_doppler_hz = 2.0 * along_beam / radar.wavelength
+
+        self._rd_map = processor.process_cpi(
+            target_ranges_m=np.array(ranges_m),
+            target_velocities_mps=np.array(velocities_mps),
+            target_amplitudes=np.array(amplitudes),
+            noise_power=noise_power,
+            seed=int(self.rng.integers(0, 2**31 - 2)),
+            clutter_power=clutter_power,
+            clutter_doppler_std_hz=spread_hz,
+            clutter_doppler_hz=clutter_doppler_hz,
+        )
+
+    def _clutter_to_noise_profile(
+        self, azimuth_rad: float, ranges_m: np.ndarray
+    ) -> Tuple[np.ndarray, float]:
+        """
+        Surface clutter-to-noise ratio ahead of any canceller at each of
+        ``ranges_m`` along ``azimuth_rad``, and the clutter's velocity spread.
+        """
+        radar = self.radar
+        radar_height = max(float(radar.position[2]), 0.0)
+        beam_elevation = max(radar.elevation_min_rad, 0.0) + 0.5 * radar.beamwidth_el_rad
+        geom = {"azimuth_rad": float(azimuth_rad), "elevation_rad": float(beam_elevation)}
+        params = self._radar_params
+        blind_m = SPEED_OF_LIGHT * radar.pulse_width_s / 2.0
+        # sigma0 varies slowly with range: evaluate on a coarse grid, interpolate.
+        usable = ranges_m[ranges_m > max(blind_m, 100.0)]
+        profile = np.zeros(len(ranges_m))
+        spread = self._clutter_velocity_spread_mps(self.terrain_type)
+        if usable.size == 0:
+            return profile, spread
+        grid = np.geomspace(usable[0], usable[-1], min(48, usable.size))
+        values = np.zeros(len(grid))
+        for index, range_m in enumerate(grid):
+            if self.earth_curvature:
+                grazing = grazing_angle_rad(radar_height, float(range_m))
+            else:
+                grazing = float(np.arcsin(np.clip(radar_height / range_m, 0.0, 1.0)))
+            if grazing <= 0.0:
+                break
+            _, _, clutter_rcs, _, spread, _ = self._surface_clutter(geom, float(range_m), grazing)
+            if clutter_rcs > 0.0:
+                values[index] = (
+                    10.0 ** (calculate_snr(params, clutter_rcs, float(range_m)) / 10.0)
+                    * self.pulse_compression_gain
+                )
+        profile[ranges_m > max(blind_m, 100.0)] = np.interp(usable, grid, values)
+        return profile, spread
 
     def effective_ecm_type(self, target: Target) -> str:
         """Technique a jammer-equipped target uses under the current ECM mode."""

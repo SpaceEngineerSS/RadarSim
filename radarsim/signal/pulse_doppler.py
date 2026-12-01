@@ -49,8 +49,11 @@ class PulseDopplerProcessor:
         mti_order: int = 0,
         window_type: str = "hamming",
         sample_rate_hz: float | None = None,
+        range_start_m: float = 0.0,
     ) -> None:
         sample_rate_hz = bandwidth_hz if sample_rate_hz is None else sample_rate_hz
+        if range_start_m < 0.0:
+            raise ValueError("range_start_m cannot be negative")
         self._validate_configuration(
             prf_hz,
             n_pulses,
@@ -79,17 +82,12 @@ class PulseDopplerProcessor:
         self.range_sample_spacing_m = C_LIGHT / (2.0 * self.sample_rate_hz)
         self.max_unambiguous_range_m = C_LIGHT / (2.0 * self.prf_hz)
         self.max_unambiguous_velocity_mps = self.wavelength_m * self.prf_hz / 4.0
-        self.max_instrumented_range_m = (
-            self.n_range_bins - 1
-        ) * self.range_sample_spacing_m
+        self.set_range_window(range_start_m)
         self.tbp = self.bandwidth_hz * self.pulse_width_s
 
         self._ref_chirp = self._generate_lfm_reference()
         self._reference_energy = float(np.vdot(self._ref_chirp, self._ref_chirp).real)
         self.processing_gain_db = 10.0 * np.log10(self._reference_energy)
-        self.range_axis_m = (
-            np.arange(self.n_range_bins, dtype=float) * self.range_sample_spacing_m
-        )
         self.velocity_axis_mps = self._velocity_axis(self.n_pulses)
         self.blind_speeds_mps = [
             self.wavelength_m * self.prf_hz * order / 2.0
@@ -103,6 +101,15 @@ class PulseDopplerProcessor:
         self.nominal_processing_gain_linear = self._reference_energy * (
             self.n_pulses / self.window_enbw
         )
+
+    def set_range_window(self, range_start_m: float) -> None:
+        """Place the first range bin at ``range_start_m`` (the receive window opens then)."""
+        self.range_start_m = float(max(range_start_m, 0.0))
+        self.range_axis_m = (
+            self.range_start_m
+            + np.arange(self.n_range_bins, dtype=float) * self.range_sample_spacing_m
+        )
+        self.max_instrumented_range_m = float(self.range_axis_m[-1])
 
     @staticmethod
     def _validate_configuration(
@@ -169,7 +176,7 @@ class PulseDopplerProcessor:
                 instantaneous_ranges, self.max_unambiguous_range_m
             )
             delays = np.rint(
-                2.0 * apparent_ranges * self.sample_rate_hz / C_LIGHT
+                2.0 * (apparent_ranges - self.range_start_m) * self.sample_rate_hz / C_LIGHT
             ).astype(int)
             # Echo phase -4*pi*R(t)/lambda gives fd = -2*v_r/lambda (v_r > 0 receding).
             doppler_hz = -2.0 * velocity / self.wavelength_m
@@ -178,7 +185,7 @@ class PulseDopplerProcessor:
             echo = amplitude * self._ref_chirp * fast_phase
 
             for pulse_index, delay in enumerate(delays):
-                if delay >= self.n_range_bins:
+                if delay < 0 or delay >= self.n_range_bins:
                     continue
                 sample_count = min(len(echo), self.n_range_bins - delay)
                 cpi[pulse_index, delay : delay + sample_count] += (
@@ -244,7 +251,18 @@ class PulseDopplerProcessor:
         target_amplitudes: np.ndarray,
         noise_power: float = 1e-12,
         seed: int | None = None,
+        clutter_power: np.ndarray | None = None,
+        clutter_doppler_std_hz: float = 0.0,
+        clutter_doppler_hz: float = 0.0,
     ) -> RangeDopplerMap:
+        """
+        Form the range-Doppler map of one coherent processing interval.
+
+        ``clutter_power`` is the mean clutter power in each range bin after
+        pulse compression (same units as ``noise_power``); its slow-time samples
+        are complex Gaussian with a Gaussian Doppler spectrum of standard
+        deviation ``clutter_doppler_std_hz`` centred on ``clutter_doppler_hz``.
+        """
         raw_iq = self.generate_cpi(
             target_ranges_m,
             target_velocities_mps,
@@ -253,6 +271,10 @@ class PulseDopplerProcessor:
             seed,
         )
         compressed = self.range_compress(raw_iq)
+        if clutter_power is not None:
+            compressed = compressed + self.generate_clutter(
+                clutter_power, clutter_doppler_std_hz, clutter_doppler_hz, seed
+            )
         filtered = self.mti_cancel(compressed)
         rd_complex = self.doppler_fft(filtered)
         n_doppler = rd_complex.shape[0]
@@ -288,6 +310,34 @@ class PulseDopplerProcessor:
             coherent_processing_gain_db=10.0 * np.log10(n_doppler / enbw),
             window_enbw_bins=enbw,
         )
+
+    def generate_clutter(
+        self,
+        clutter_power: np.ndarray,
+        doppler_std_hz: float,
+        doppler_hz: float = 0.0,
+        seed: int | None = None,
+    ) -> np.ndarray:
+        """Slow-time clutter samples per range bin, shape (n_pulses, n_range_bins)."""
+        power = np.asarray(clutter_power, dtype=float)
+        if power.shape != (self.n_range_bins,) or np.any(power < 0.0) or doppler_std_hz < 0.0:
+            raise ValueError("clutter_power needs one non-negative value per range bin")
+        rng = np.random.default_rng(None if seed is None else seed + 1)
+        frequencies = np.fft.fftfreq(self.n_pulses, d=self.pri_s)
+        # Folded distance to the clutter's mean Doppler, so the spectrum wraps.
+        offset = (frequencies - doppler_hz + self.prf_hz / 2.0) % self.prf_hz - self.prf_hz / 2.0
+        if doppler_std_hz > 0.0:
+            spectrum = np.exp(-0.5 * (offset / doppler_std_hz) ** 2)
+        else:
+            spectrum = (np.abs(offset) == np.abs(offset).min()).astype(float)
+        spectrum = spectrum / spectrum.sum()
+        shape = (self.n_pulses, self.n_range_bins)
+        white = (rng.standard_normal(shape) + 1j * rng.standard_normal(shape)) / np.sqrt(2.0)
+        # ifft of sqrt(N S_k) w_k has unit mean power for a spectrum that sums to one.
+        samples = np.fft.ifft(
+            white * np.sqrt(self.n_pulses * spectrum)[:, np.newaxis], axis=0
+        ) * np.sqrt(self.n_pulses)
+        return samples * np.sqrt(power)[np.newaxis, :]
 
     def amplitude_for_output_snr(
         self, output_snr_linear: float, noise_power: float = 1.0

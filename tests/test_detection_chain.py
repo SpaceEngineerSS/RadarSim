@@ -549,3 +549,64 @@ def test_clutter_alarms_are_off_unless_asked_for_and_follow_the_clutter():
     assert max(p.measured_range_m for p in plots) < horizon + 4_000.0
     # The canceller takes most of the clutter away, and the alarms with it.
     assert engine_with(True, mti=True)._clutter_alarm_profile(0.0)[1].sum() < 0.2 * per_beam
+
+
+# ------------------------------------------------------- range-Doppler map
+
+
+def _map_engine(**engine_kwargs) -> SimulationEngine:
+    radar = _radar(
+        position=np.array([0.0, 0.0, 30.0]), frequency_hz=10e9, prf_hz=4000.0,
+        pulse_width_s=10e-6, receiver_bandwidth_hz=2e6, scan_rate_rpm=0.0,
+    )
+    target = _target([0.0, 12_000.0, 500.0], velocity=[0.0, -20.0, 0.0])
+    engine = SimulationEngine(radar, [target], scan_gated_detection=False, seed=5, **engine_kwargs)
+    engine.set_pulse_doppler_mode(True, n_pulses=64, mti_order=0)
+    return engine
+
+
+def _one_map(engine: SimulationEngine):
+    for _ in range(5):
+        engine.radar.antenna_azimuth = 0.0
+        engine.step(0.001)
+    return engine._rd_map
+
+
+def test_range_doppler_map_is_built_from_the_radar_waveform():
+    engine = _map_engine()
+    processor = engine._pd_processor
+    assert processor.bandwidth_hz == 2e6 and processor.pulse_width_s == 10e-6
+    # 37.5 km unambiguous at 75 m per bin: the whole interval fits.
+    assert processor.n_range_bins == 500
+    rd = _one_map(engine)
+    row, column = np.unravel_index(np.argmax(rd.data_linear), rd.data_linear.shape)
+    assert rd.range_axis_m[column] == pytest.approx(12_010.0, abs=80.0)
+    assert rd.velocity_axis_mps[row] == pytest.approx(-20.0, abs=1.0)
+
+    engine.radar.receiver_bandwidth_hz = 50e6  # 3 m bins: 12 500 would be needed
+    rd = _one_map(engine)
+    assert engine._pd_processor.n_range_bins == 2048
+    assert rd.range_axis_m[0] > 5_000.0  # the window opened near the target ...
+    assert rd.range_axis_m[0] < 12_000.0 < rd.range_axis_m[-1]  # ... and holds it
+
+
+def test_range_doppler_map_shows_clutter_inside_the_horizon_and_jamming_everywhere():
+    quiet = _one_map(_map_engine())
+    cluttered = _one_map(_map_engine(enable_clutter=True, terrain_type="rural"))
+    zero = np.argmin(np.abs(quiet.velocity_axis_mps))
+    near = (quiet.range_axis_m > 3_000.0) & (quiet.range_axis_m < 8_000.0)
+    far = quiet.range_axis_m > 28_000.0  # beyond the 22.6 km horizon of a 30 m mast
+    assert cluttered.data_linear[zero, near].mean() > 100.0 * quiet.data_linear[zero, near].mean()
+    assert cluttered.data_linear[zero, far].mean() == pytest.approx(
+        quiet.data_linear[zero, far].mean(), rel=0.5
+    )
+
+    jammed_engine = _map_engine()
+    jammed_engine.add_target(
+        _target([0.0, 30_000.0, 3_000.0], target_id=2, has_jammer=True, jammer_power_watts=50.0,
+                jammer_bandwidth_hz=20e6)
+    )
+    jammed_engine.set_ecm_mode(True)
+    jammed = _one_map(jammed_engine)
+    empty = np.abs(quiet.velocity_axis_mps) > 5.0
+    assert jammed.data_linear[empty][:, far].mean() > 10.0 * quiet.data_linear[empty][:, far].mean()
