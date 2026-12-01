@@ -70,6 +70,8 @@ class TargetFrame:
     ecm_type: str
     jammer_loss_db: float
     clutter_loss_db: float
+    waypoints: Tuple[Vec3, ...] = ()  # route still to be flown
+    load_factor_g: float = 3.0  # of the turns between waypoints
 
 
 @dataclass(frozen=True)
@@ -117,6 +119,18 @@ class RangeDopplerFrame:
     range_axis_m: np.ndarray
     velocity_axis_mps: np.ndarray
     blind_speeds_mps: Tuple[float, ...]
+
+
+@dataclass(frozen=True)
+class RangeProfileFrame:
+    """Single-pulse video along the beam (see ``simulation.ascope``)."""
+
+    range_m: np.ndarray
+    power_db: np.ndarray  # above the mean thermal noise
+    threshold_db: np.ndarray  # nan where a CFAR window does not fit
+    noise_level_db: float  # noise plus jamming
+    azimuth: float
+    cfar: str  # "" for a fixed threshold
 
 
 @dataclass(frozen=True)
@@ -173,6 +187,7 @@ class FrameState:
     events: Tuple[SimEvent, ...]
     plots: Tuple[PlotFrame, ...] = ()  # every detection since the previous frame
     rd_map: Optional[RangeDopplerFrame] = None
+    range_profile: Optional[RangeProfileFrame] = None
     looks: int = 0
     detections: int = 0
     settings: dict = field(default_factory=dict)
@@ -196,7 +211,9 @@ def _measured_position(radar_position, look) -> Vec3:
     return _vec(radar_position + offset)
 
 
-def build_frame(engine, dt: float, include_rd_map: bool = True) -> FrameState:
+def build_frame(
+    engine, dt: float, include_rd_map: bool = True, include_range_profile: bool = False
+) -> FrameState:
     """
     Snapshot ``engine`` after a step (call from the thread that owns it).
 
@@ -287,6 +304,8 @@ def build_frame(engine, dt: float, include_rd_map: bool = True) -> FrameState:
                 ecm_type=engine.effective_ecm_type(target) if target.has_jammer else "",
                 jammer_loss_db=float(look.jammer_loss_db) if look is not None else 0.0,
                 clutter_loss_db=float(look.surface_clutter_loss_db) if look is not None else 0.0,
+                waypoints=tuple(_vec(point) for point in target.waypoints[target.waypoint_index :]),
+                load_factor_g=float(target.load_factor_g),
             )
         )
 
@@ -333,6 +352,21 @@ def build_frame(engine, dt: float, include_rd_map: bool = True) -> FrameState:
             blind_speeds_mps=tuple(float(v) for v in rdm.blind_speeds_mps),
         )
 
+    profile_frame = None
+    if include_range_profile:
+        from .ascope import range_profile
+
+        profile = range_profile(engine)
+        with np.errstate(divide="ignore"):
+            profile_frame = RangeProfileFrame(
+                range_m=profile.range_m,
+                power_db=10.0 * np.log10(np.maximum(profile.power, 1e-6)),
+                threshold_db=10.0 * np.log10(profile.threshold),
+                noise_level_db=float(10.0 * np.log10(profile.noise_level)),
+                azimuth=profile.azimuth_rad,
+                cfar=profile.cfar,
+            )
+
     return FrameState(
         time=float(engine.current_time),
         dt=float(dt),
@@ -343,6 +377,7 @@ def build_frame(engine, dt: float, include_rd_map: bool = True) -> FrameState:
         events=tuple(leader.events),
         plots=plots,
         rd_map=rd_frame,
+        range_profile=profile_frame,
         looks=int(engine.log.total_opportunities),
         detections=int(engine.log.total_detections),
         settings={

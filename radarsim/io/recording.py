@@ -20,7 +20,8 @@ grows); a frame says where its rows are:
     /tracks          the radar's tracks
     /false_targets   echoes made by deception jammers
     /plots           detections, each with its time (not tied to a frame)
-    /events          events with their time; the text is in /event_text
+    /events          events with their time; the text is in /event_text and
+                     its values, as JSON, in /event_params
     /radar_states    radar parameters and settings, JSON, written when they change
     /target_info     name, type, affiliation of a target, JSON, when they change
     /network/...     others, other_tracks, strobes, fused, fixes
@@ -234,7 +235,7 @@ class RecordingWriter:
                 compression="gzip", compression_opts=3, shuffle=True,
             )
             self._buffers[name] = []
-        for name in ("event_text", "radar_states", "target_info"):
+        for name in ("event_text", "event_params", "radar_states", "target_info"):
             self._tables[name] = self._file.create_dataset(
                 name, shape=(0,), maxshape=(None,), dtype=text, chunks=True
             )
@@ -333,6 +334,7 @@ class RecordingWriter:
                   -1 if event.track_id is None else event.track_id)],
             )
             self._add("event_text", [event.message])
+            self._add("event_params", [json.dumps(event.params)])
 
         legs = [_NAN] * 4
         for leg_index, (start, sweep) in enumerate(radar.swept_legs[:2]):
@@ -411,6 +413,11 @@ class Recording:
             self.plots = handle["plots"][:]
             self.events = handle["events"][:]
             self.event_text = [_text(value) for value in handle["event_text"][:]]
+            self.event_params: List[Dict[str, Any]] = (
+                [json.loads(_text(value)) for value in handle["event_params"][:]]
+                if "event_params" in handle
+                else [{} for _ in self.event_text]
+            )
             self._tables = {name: handle[name][:] for name in _PER_FRAME}
             self._radar_states = [json.loads(_text(value)) for value in handle["radar_states"][:]]
             infos = [json.loads(_text(value)) for value in handle["target_info"][:]]
@@ -588,6 +595,7 @@ class Recording:
                 time=float(e["time"]),
                 kind=EventKind(e["kind"].decode("ascii")),
                 message=self.event_text[events_start + offset],
+                params=self.event_params[events_start + offset],
                 target_id=None if e["target_id"] < 0 else int(e["target_id"]),
                 track_id=None if e["track_id"] < 0 else int(e["track_id"]),
             )

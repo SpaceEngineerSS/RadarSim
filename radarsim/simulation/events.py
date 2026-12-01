@@ -5,7 +5,7 @@ The engine records noteworthy changes as they happen so the GUI, reports and
 tests do not have to infer them from frame-to-frame differences.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any, Dict, Optional
 
@@ -31,11 +31,18 @@ JAMMED_LOSS_DB = 10.0
 
 @dataclass(frozen=True)
 class SimEvent:
+    """
+    ``message`` is the event in English. ``params`` holds the same facts as
+    values (name, range_km, ...) and, where a kind has several wordings, a
+    ``what`` key, so that a display can word the event in another language.
+    """
+
     time: float
     kind: EventKind
     message: str
     target_id: Optional[int] = None
     track_id: Optional[int] = None
+    params: Dict[str, Any] = field(default_factory=dict, compare=False)
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -44,4 +51,5 @@ class SimEvent:
             "message": self.message,
             "target_id": self.target_id,
             "track_id": self.track_id,
+            "params": dict(self.params),
         }

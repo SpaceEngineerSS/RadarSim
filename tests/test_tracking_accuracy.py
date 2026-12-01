@@ -10,7 +10,7 @@ import pytest
 
 from radarsim.io.exporter import scenario_dict
 from radarsim.io.scenario_loader import ScenarioLoader, resolve_scenario
-from radarsim.simulation.analysis import ospa_distance, tracking_accuracy
+from radarsim.simulation.analysis import ospa_distance, tracking_accuracy, tracking_accuracy_runs
 from radarsim.simulation.frame import build_frame
 
 
@@ -142,3 +142,39 @@ def test_every_filter_tracks_the_basic_scenario(filter_type):
     result = tracking_accuracy(_engine("basic_tracking", filter=filter_type), 80.0, cutoff_m=2_000.0)
     assert result.tracks[-1] == result.targets[-1]
     assert result.ospa_m[-1] < 600.0
+
+
+# ------------------------------------------------------------- repeated runs
+
+
+def test_repeated_runs_average_the_single_runs():
+    engine = _engine("basic_tracking")
+    runs = tracking_accuracy_runs(engine, runs=3, duration_s=40.0, cutoff_m=1500.0, seed=11)
+    singles = []
+    for seed in (11, 12, 13):
+        trial = copy.deepcopy(engine)
+        trial.seed = seed
+        trial.reset()
+        singles.append(tracking_accuracy(trial, 40.0, 1500.0).ospa_m)
+    np.testing.assert_allclose(runs.mean_ospa_m, np.mean(singles, axis=0))
+    assert runs.runs == 3
+    assert np.all(runs.low_ospa_m <= runs.mean_ospa_m + 1e-9)
+    assert np.all(runs.mean_ospa_m <= runs.high_ospa_m + 1e-9)
+    assert np.all(runs.high_ospa_m <= 1500.0)
+    assert runs.mean_ospa_m_overall == pytest.approx(float(np.mean(runs.mean_ospa_m)))
+
+
+def test_repeated_runs_leave_the_engine_where_it_was():
+    engine = _engine("basic_tracking")
+    for _ in range(50):
+        engine.step(0.05)
+    time_before, frames_before = engine.current_time, engine._frame_count
+    seen = []
+    tracking_accuracy_runs(engine, runs=2, duration_s=20.0, progress=lambda done, total: seen.append((done, total)))
+    assert (engine.current_time, engine._frame_count) == (time_before, frames_before)
+    assert seen == [(1, 2), (2, 2)]
+
+
+def test_repeated_runs_need_a_run():
+    with pytest.raises(ValueError):
+        tracking_accuracy_runs(_engine("basic_tracking"), runs=0)

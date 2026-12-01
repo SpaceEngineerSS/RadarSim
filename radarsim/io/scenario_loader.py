@@ -108,6 +108,17 @@ def _propagate(target: "TargetConfig", time_s: float):
     velocity = np.array(target.velocity, dtype=np.float64)
     if time_s <= 0.0:
         return position, velocity
+    if target.waypoints:
+        from radarsim.simulation.objects import route_step
+
+        # A route has no closed form: fly it in steps of 20 ms.
+        waypoints = [np.array(point, dtype=np.float64) for point in target.waypoints]
+        index, steps = 0, max(1, int(np.ceil(time_s / 0.02)))
+        for _ in range(steps):
+            position, velocity, index = route_step(
+                position, velocity, waypoints, index, target.load_factor_g, time_s / steps
+            )
+        return position, velocity
     if target.turn_rate_deg_s != 0.0:
         return _update_kinematics_ct(
             position, velocity, np.radians(target.turn_rate_deg_s), time_s
@@ -210,6 +221,8 @@ class TargetConfig:
     affiliation: str = "unknown"
     acceleration: np.ndarray = field(default_factory=lambda: np.zeros(3))
     turn_rate_deg_s: float = 0.0
+    waypoints: Tuple[Tuple[float, float, float], ...] = ()
+    load_factor_g: float = 3.0
     deploy_time_s: float = 0.0
     rcs_bloom_time_s: float = 0.0
     rcs_decay_time_s: float = 0.0
@@ -236,6 +249,12 @@ class TargetConfig:
             raise ValueError(f"Target '{self.name}': rcs_m2 must be positive")
         if self.deploy_time_s < 0.0:
             raise ValueError(f"Target '{self.name}': deploy_time_s cannot be negative")
+        if self.load_factor_g <= 1.0:
+            raise ValueError(f"Target '{self.name}': load_factor_g must exceed 1")
+        if self.waypoints and (self.turn_rate_deg_s != 0.0 or np.any(self.acceleration != 0.0)):
+            raise ValueError(
+                f"Target '{self.name}': waypoints cannot be combined with turn_rate_deg_s or acceleration"
+            )
 
 
 @dataclass
@@ -627,6 +646,11 @@ class ScenarioLoader:
                         t.get("acceleration"), ("ax_mps2", "ay_mps2", "az_mps2")
                     ),
                     turn_rate_deg_s=float(t.get("turn_rate_deg_s", 0.0)),
+                    waypoints=tuple(
+                        (float(p[0]), float(p[1]), float(p[2]))
+                        for p in (_position(point) for point in (t.get("waypoints") or ()))
+                    ),
+                    load_factor_g=float(t.get("load_factor_g", 3.0)),
                     deploy_time_s=float(t.get("deploy_time_s", 0.0)),
                     has_ecm=bool(t.get("has_ecm", False)),
                     ecm_type=ECM_TYPE_ALIASES[ecm_type],
@@ -895,7 +919,9 @@ class ScenarioLoader:
 
         targets = []
         for idx, tc in enumerate(cfg.targets):
-            if tc.turn_rate_deg_s != 0.0:
+            if tc.waypoints:
+                motion = MotionModel.ROUTE
+            elif tc.turn_rate_deg_s != 0.0:
                 motion = MotionModel.COORDINATED_TURN
             elif np.any(tc.acceleration != 0.0):
                 motion = MotionModel.CONSTANT_ACCELERATION
@@ -919,6 +945,8 @@ class ScenarioLoader:
                     swerling_model=SwerlingModel(tc.swerling_model),
                     motion_model=motion,
                     turn_rate_rad_s=np.radians(tc.turn_rate_deg_s),
+                    waypoints=tc.waypoints,
+                    load_factor_g=tc.load_factor_g,
                     active_from_s=tc.deploy_time_s,
                     rcs_bloom_time_s=tc.rcs_bloom_time_s,
                     rcs_decay_time_s=tc.rcs_decay_time_s,

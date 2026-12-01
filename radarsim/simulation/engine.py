@@ -831,6 +831,10 @@ class SimulationEngine:
                 EventKind.JAMMER_LOCATED,
                 f"Jammer located by {' and '.join(sorted(set(fix.node_ids)))}, "
                 f"+/- {fix.sigma_m / 1000.0:.1f} km",
+                params={
+                    "radars": ", ".join(sorted(set(fix.node_ids))),
+                    "sigma_km": round(fix.sigma_m / 1000.0, 1),
+                },
             )
 
     def add_target(self, target: Target) -> None:
@@ -838,6 +842,32 @@ class SimulationEngine:
         self.targets.append(target)
         self.state.add_target(target)
         self._initial_target_states[target.target_id] = copy.deepcopy(target.state)
+        for peer in self.peers:
+            peer._adopt_scene(self)
+
+    def remove_target(self, target_id: int) -> None:
+        """Take a target out of the scene, with what the radars remember of it."""
+        self.targets = [t for t in self.targets if t.target_id != target_id]
+        self.state.remove_target(target_id)
+        self._initial_target_states.pop(target_id, None)
+        for member in self.network_engines:
+            member._last_looks.pop(target_id, None)
+            member.pending_looks.pop(target_id, None)
+        for peer in self.peers:
+            peer._adopt_scene(self)
+
+    def scene_snapshot(self) -> Tuple[List[Target], Dict[int, Any]]:
+        """Copy of the targets and of their states at t = 0, for ``restore_scene``."""
+        return copy.deepcopy(self.targets), copy.deepcopy(self._initial_target_states)
+
+    def restore_scene(self, snapshot: Tuple[List[Target], Dict[int, Any]]) -> None:
+        """Put back a scene taken with ``scene_snapshot`` and rewind to t = 0."""
+        targets, initial = copy.deepcopy(snapshot)
+        self.targets = targets
+        self._initial_target_states = initial
+        self.reset()
+        for peer in self.peers:
+            peer._adopt_scene(self)
 
     def set_pulse_doppler_mode(
         self,
@@ -1285,8 +1315,12 @@ class SimulationEngine:
             return 0.0
         return range_m * (self.rain_height_m - low) / (high - low)
 
-    def _emit(self, kind: EventKind, message: str, **ids) -> None:
-        event = SimEvent(time=self.current_time, kind=kind, message=message, **ids)
+    def _emit(
+        self, kind: EventKind, message: str, params: Optional[Dict[str, Any]] = None, **ids
+    ) -> None:
+        event = SimEvent(
+            time=self.current_time, kind=kind, message=message, params=params or {}, **ids
+        )
         self.events.append(event)
         self.event_log.append(event)
 
@@ -1297,6 +1331,7 @@ class SimulationEngine:
             self._emit(
                 EventKind.FIRST_DETECTION,
                 f"{target.name} first detected at {result.true_range_m / 1000:.1f} km",
+                params={"name": target.name, "range_km": round(result.true_range_m / 1000, 1)},
                 target_id=tid,
             )
         was_masked = tid in self._masked_targets
@@ -1307,12 +1342,14 @@ class SimulationEngine:
         if result.terrain_masked != was_masked:
             kind = EventKind.MASKED if result.terrain_masked else EventKind.UNMASKED
             if result.below_horizon:
-                verb = "below the radar horizon"
+                what, verb = "horizon", "below the radar horizon"
             elif result.terrain_masked:
-                verb = "hidden by terrain"
+                what, verb = "terrain", "hidden by terrain"
             else:
-                verb = "in line of sight"
-            self._emit(kind, f"{target.name} {verb}", target_id=tid)
+                what, verb = "visible", "in line of sight"
+            self._emit(
+                kind, f"{target.name} {verb}", params={"name": target.name, "what": what}, target_id=tid
+            )
         ambiguous = result.range_trip > 0 and not self.radar.resolve_range_ambiguity
         if not ambiguous:
             self._ambiguous_targets.discard(tid)
@@ -1322,6 +1359,11 @@ class SimulationEngine:
                 EventKind.RANGE_AMBIGUOUS,
                 f"{target.name} at {result.true_range_m / 1000:.1f} km is beyond the unambiguous "
                 f"range and shows at {result.apparent_range_m / 1000:.1f} km",
+                params={
+                    "name": target.name,
+                    "range_km": round(result.true_range_m / 1000, 1),
+                    "shown_km": round(result.apparent_range_m / 1000, 1),
+                },
                 target_id=tid,
             )
         jammed = result.jammer_loss_db > JAMMED_LOSS_DB
@@ -1334,6 +1376,7 @@ class SimulationEngine:
             self._emit(
                 EventKind.JAMMED,
                 f"{target.name} jamming costs {result.jammer_loss_db:.0f} dB",
+                params={"name": target.name, "loss_db": round(result.jammer_loss_db)},
                 target_id=tid,
             )
         if not jammed:
@@ -1343,6 +1386,7 @@ class SimulationEngine:
             self._emit(
                 EventKind.BURN_THROUGH,
                 f"Burn-through on {target.name} at {result.true_range_m / 1000:.1f} km",
+                params={"name": target.name, "range_km": round(result.true_range_m / 1000, 1)},
                 target_id=tid,
             )
         if result.is_detected:
@@ -1357,15 +1401,30 @@ class SimulationEngine:
             # is announced when a second plot has given it a velocity.
             if track.hits >= 2 and track.id not in self._announced_tracks:
                 self._announced_tracks.add(track.id)
-                self._emit(EventKind.TRACK_INITIATED, f"Track {track.id} initiated", track_id=track.id)
+                self._emit(
+                    EventKind.TRACK_INITIATED,
+                    f"Track {track.id} initiated",
+                    params={"track": int(track.id)},
+                    track_id=track.id,
+                )
         self._announced_tracks &= set(current)
         for track_id, status in current.items():
             before = self._track_status.get(track_id)
             if status == "confirmed" and before not in ("confirmed", "coasting"):
-                self._emit(EventKind.TRACK_CONFIRMED, f"Track {track_id} confirmed", track_id=track_id)
+                self._emit(
+                    EventKind.TRACK_CONFIRMED,
+                    f"Track {track_id} confirmed",
+                    params={"track": int(track_id)},
+                    track_id=track_id,
+                )
         for track_id, before in self._track_status.items():
             if track_id not in current and before in ("confirmed", "coasting"):
-                self._emit(EventKind.TRACK_LOST, f"Track {track_id} lost", track_id=track_id)
+                self._emit(
+                    EventKind.TRACK_LOST,
+                    f"Track {track_id} lost",
+                    params={"track": int(track_id)},
+                    track_id=track_id,
+                )
         self._track_status = current
 
     def _monopulse_estimator(self) -> MonopulseEstimator:
@@ -1788,6 +1847,7 @@ class SimulationEngine:
                     EventKind.MODEL_LIMIT,
                     f"Rain echo at {freq_ghz:.0f} GHz is computed with Rayleigh scattering, "
                     "which overestimates it once the drops are no longer small against the wavelength",
+                    params={"what": "rain_rayleigh", "ghz": round(freq_ghz)},
                 )
             eta = ClutterModel.rain_reflectivity_marshall_palmer(self.rain_rate_mm_hr, freq_ghz)
             rain_clutter_rcs = ClutterModel.volume_clutter_rcs(
@@ -1957,6 +2017,7 @@ class SimulationEngine:
                 self._emit(
                     EventKind.MODEL_LIMIT,
                     f"Sea clutter ignored: {freq_ghz:.2f} GHz is outside 0.5-35 GHz",
+                    params={"what": "sea_band", "ghz": round(freq_ghz, 2)},
                 )
             return None, 0.0, 0.0, 1.0, self._clutter_velocity_spread_mps(terrain_type), "sea_out_of_band"
         if is_water:
@@ -2336,7 +2397,12 @@ class SimulationEngine:
         self.current_time = self.state.time
         for target in self.targets:
             if target.active_from_s > 0.0 and previous_time < target.active_from_s <= self.current_time:
-                self._emit(EventKind.DEPLOYED, f"{target.name} deployed", target_id=target.target_id)
+                self._emit(
+                    EventKind.DEPLOYED,
+                    f"{target.name} deployed",
+                    params={"name": target.name},
+                    target_id=target.target_id,
+                )
 
         if self.ecm_active:
             for jammer in self._drfm_jammers.values():
@@ -2525,6 +2591,7 @@ class SimulationEngine:
                 if initial is not None:
                     target.state = copy.deepcopy(initial)
                 target.age_s = 0.0
+                target.waypoint_index = 0
         self.current_time = 0.0
         self.state = SimulationState(radar=self.radar)
         for target in self.targets:

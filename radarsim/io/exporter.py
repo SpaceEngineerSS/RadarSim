@@ -197,6 +197,9 @@ def _target(target, state) -> Dict[str, Any]:
         data["acceleration"] = _xyz(state.acceleration, ("ax_mps2", "ay_mps2", "az_mps2"))
     if target.turn_rate_rad_s != 0.0:
         data["turn_rate_deg_s"] = float(np.degrees(target.turn_rate_rad_s))
+    if target.waypoints:
+        data["waypoints"] = [_xyz(point) for point in target.waypoints]
+        data["load_factor_g"] = float(target.load_factor_g)
     if target.active_from_s > 0.0:
         data["deploy_time_s"] = target.active_from_s
     data["has_ecm"] = bool(target.has_jammer)

@@ -303,3 +303,57 @@ def tracking_accuracy(
         tracks=np.array(n_tracks, dtype=int),
         cutoff_m=float(cutoff_m),
     )
+
+
+@dataclass(frozen=True)
+class TrackingAccuracyRuns:
+    """OSPA distance over time across repeated runs of one scenario."""
+
+    time_s: np.ndarray
+    mean_ospa_m: np.ndarray
+    low_ospa_m: np.ndarray  # 10th percentile of the runs at each time
+    high_ospa_m: np.ndarray  # 90th percentile
+    mean_tracks: np.ndarray  # established tracks, averaged over the runs
+    targets: np.ndarray  # targets present (the same in every run)
+    runs: int
+    cutoff_m: float
+
+    @property
+    def mean_ospa_m_overall(self) -> float:
+        return float(np.mean(self.mean_ospa_m)) if len(self.mean_ospa_m) else float("nan")
+
+
+def tracking_accuracy_runs(
+    engine: SimulationEngine,
+    runs: int = 20,
+    duration_s: float = 120.0,
+    cutoff_m: float = 2000.0,
+    seed: int = 1,
+    progress=None,
+) -> TrackingAccuracyRuns:
+    """
+    Repeat ``engine``'s scenario from t = 0 with the seeds ``seed``, ``seed`` + 1, ...
+    and collect the OSPA distance between targets and established tracks at
+    every antenna revolution. ``engine`` itself is copied, not advanced.
+    """
+    if runs < 1:
+        raise ValueError("at least one run is needed")
+    results = []
+    for run in range(runs):
+        trial = copy.deepcopy(engine)
+        trial.seed = seed + run
+        trial.reset()
+        results.append(tracking_accuracy(trial, duration_s, cutoff_m))
+        if progress is not None:
+            progress(run + 1, runs)
+    ospa = np.array([result.ospa_m for result in results])
+    return TrackingAccuracyRuns(
+        time_s=results[0].time_s,
+        mean_ospa_m=ospa.mean(axis=0),
+        low_ospa_m=np.percentile(ospa, 10.0, axis=0),
+        high_ospa_m=np.percentile(ospa, 90.0, axis=0),
+        mean_tracks=np.mean([result.tracks for result in results], axis=0),
+        targets=results[0].targets,
+        runs=int(runs),
+        cutoff_m=float(cutoff_m),
+    )

@@ -90,6 +90,8 @@ SCHEMA: Dict[str, Any] = {
             "velocity": _VELOCITY,
             "acceleration": _ACCELERATION,
             "turn_rate_deg_s": None,
+            "waypoints": [_POSITION],
+            "load_factor_g": None,
             "deploy_time_s": None,
             "has_ecm": None,
             "ecm_type": None,

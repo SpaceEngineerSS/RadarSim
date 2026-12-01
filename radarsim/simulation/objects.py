@@ -57,6 +57,7 @@ class MotionModel(Enum):
     CONSTANT_VELOCITY = "cv"  # Constant velocity
     CONSTANT_ACCELERATION = "ca"  # Constant acceleration
     COORDINATED_TURN = "ct"  # Constant-rate horizontal turn
+    ROUTE = "route"  # Flies to waypoints in turn, then straight on
 
 
 @dataclass
@@ -210,6 +211,59 @@ def _update_kinematics_ct(
     return new_pos, new_vel
 
 
+STANDARD_GRAVITY = 9.80665  # m/s^2
+
+
+def route_step(
+    position: np.ndarray,
+    velocity: np.ndarray,
+    waypoints: Sequence[np.ndarray],
+    index: int,
+    load_factor_g: float,
+    dt: float,
+) -> Tuple[np.ndarray, np.ndarray, int]:
+    """
+    One step along a route of fly-by waypoints at constant ground speed.
+
+    The object turns toward the waypoint ``index`` at the rate of a level
+    coordinated turn pulling ``load_factor_g``, omega = g sqrt(n^2 - 1) / V,
+    and no faster than is needed to point at it; each step is an exact arc.
+    A waypoint counts as reached within one turn radius V / omega (closer
+    than that it could be circled for ever), and the next one is taken. It
+    climbs or descends toward the waypoint's height so as to arrive level,
+    at no more than a fifth of its speed. Past the last waypoint it flies
+    straight and level.
+
+    Returns the new position, velocity and waypoint index.
+    """
+    speed = float(np.hypot(velocity[0], velocity[1]))
+    if speed < 1e-6 or index >= len(waypoints):
+        level = velocity.copy()
+        if index >= len(waypoints):
+            level[2] = 0.0
+        new_position, new_velocity = _update_kinematics_cv(position, level, dt)
+        return new_position, new_velocity, index
+    max_rate = STANDARD_GRAVITY * np.sqrt(max(load_factor_g**2 - 1.0, 0.0)) / speed
+    capture = max(speed / max_rate if max_rate > 0.0 else 0.0, 2.0 * speed * dt)
+    while index < len(waypoints):
+        offset = waypoints[index][:2] - position[:2]
+        if float(np.hypot(offset[0], offset[1])) > capture:
+            break
+        index += 1
+    if index >= len(waypoints):
+        return route_step(position, velocity, waypoints, index, load_factor_g, dt)
+    distance = float(np.hypot(offset[0], offset[1]))
+    heading = np.arctan2(velocity[0], velocity[1])
+    wanted = np.arctan2(offset[0], offset[1])
+    error = (wanted - heading + np.pi) % (2.0 * np.pi) - np.pi
+    rate = float(np.clip(error / dt, -max_rate, max_rate))
+    climb = (waypoints[index][2] - position[2]) / max(distance / speed, dt)
+    stepped = velocity.copy()
+    stepped[2] = float(np.clip(climb, -0.2 * speed, 0.2 * speed))
+    new_position, new_velocity = _update_kinematics_ct(position, stepped, rate, dt)
+    return new_position, new_velocity, index
+
+
 class Target:
     """
     Radar target with 3D kinematics and RCS model.
@@ -250,6 +304,8 @@ class Target:
         rcs_aspect: Optional[AspectProfile] = None,
         rcs_table: Optional[Sequence[Tuple[float, float]]] = None,
         sphere_radius_m: Optional[float] = None,
+        waypoints: Optional[Sequence[Sequence[float]]] = None,
+        load_factor_g: float = 3.0,
     ):
         """
         Initialize target.
@@ -280,6 +336,9 @@ class Target:
             rcs_bloom_time_s: RCS rise time constant after deployment (chaff) [s]
             rcs_decay_time_s: RCS decay time constant after deployment (chaff) [s]
             affiliation: "friend", "hostile", "neutral" or "unknown" (display only)
+            waypoints: Points (x, y, z) [m] flown to in turn with the ROUTE
+                motion model; see ``route_step``
+            load_factor_g: Load factor of the turns between waypoints
         """
         self.target_id = target_id
         self.target_type = target_type
@@ -308,6 +367,12 @@ class Target:
         self.sphere_radius_m = sphere_radius_m
         self.swerling_model = swerling_model
         self.motion_model = motion_model
+        if load_factor_g <= 1.0:
+            raise ValueError("load_factor_g must exceed 1 (a turn needs more than 1 g)")
+        self.load_factor_g = float(load_factor_g)
+        self.waypoints: List[np.ndarray] = []
+        self.waypoint_index = 0
+        self.set_waypoints(waypoints or ())
 
         # ECM capability
         self.has_jammer = has_jammer
@@ -386,6 +451,24 @@ class Target:
             )
             self.state.position = new_pos
             self.state.velocity = new_vel
+
+        elif self.motion_model == MotionModel.ROUTE:
+            self.state.position, self.state.velocity, self.waypoint_index = route_step(
+                self.state.position,
+                self.state.velocity,
+                self.waypoints,
+                self.waypoint_index,
+                self.load_factor_g,
+                dt,
+            )
+
+    def set_waypoints(self, waypoints: Sequence[Sequence[float]]) -> None:
+        """Replace the route; the object heads for the first point again."""
+        points = [np.asarray(point, dtype=np.float64) for point in waypoints]
+        if any(point.shape != (3,) or not np.all(np.isfinite(point)) for point in points):
+            raise ValueError("a waypoint is three finite numbers (x, y, z) in metres")
+        self.waypoints = points
+        self.waypoint_index = 0
 
     def is_active(self, time_s: float) -> bool:
         """Whether the object has been deployed at ``time_s``."""
