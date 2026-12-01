@@ -6,17 +6,22 @@ change a radar parameter, record, replay ...) and publishes ``FrameState``
 objects. Widgets never touch the engine.
 """
 
-import json
 import logging
 import zlib
 from dataclasses import replace
 from pathlib import Path
-from typing import Callable, List, Optional
+from typing import Callable, List, Optional, Union
 
 import numpy as np
 from PySide6.QtCore import QObject, QTimer, Signal
 
-from radarsim.io.exporter import export_scenario_to_yaml
+from radarsim.io.exporter import export_scenario_to_yaml, scenario_dict
+from radarsim.io.recording import (
+    Recording,
+    RecordingWriter,
+    default_recording_path,
+    recording_version,
+)
 from radarsim.io.replay_loader import ReplayLoader
 from radarsim.io.scenario_loader import ScenarioLoader
 from radarsim.physics.geometry import polar_from_enu
@@ -28,7 +33,6 @@ from radarsim.simulation.frame import (
     TargetFrame,
     build_frame,
 )
-from radarsim.simulation.recorder import FlightRecorder
 
 from .thread_manager import SimulationThread
 
@@ -44,6 +48,7 @@ class SimulationController(QObject):
     notice = Signal(str, str)  # text, kind ("info", "ok", "warning", "error")
     recording_changed = Signal(bool)
     replay_position = Signal(float, float)  # time, duration
+    replay_jumped = Signal()  # the replay moved to another time: displays start afresh
     settings_changed = Signal()  # the engine refused or altered a setting: re-read it
     dirty_changed = Signal(bool)  # the scene differs from the file it came from
 
@@ -57,8 +62,9 @@ class SimulationController(QObject):
         self.latest: Optional[FrameState] = None
         self._paused = False
         self._speed = 1.0
-        self._recorder: Optional[FlightRecorder] = None
-        self._replay: Optional[ReplayLoader] = None
+        self._recorder: Optional[RecordingWriter] = None
+        self._replay: Optional[Union[Recording, ReplayLoader]] = None
+        self._replay_shown: Optional[float] = None  # replay time of the frame last sent
         self._replay_time = 0.0
         self._resume_after_replay = False
         self._dirty = False
@@ -280,7 +286,7 @@ class SimulationController(QObject):
     def _on_frame(self, frame: FrameState) -> None:
         self.latest = frame
         if self._recorder is not None:
-            self._recorder.record_state(_record_dict(frame))
+            self._write_recording(frame)
         self.frame.emit(frame)
 
     def _on_paused(self, paused: bool) -> None:
@@ -412,25 +418,16 @@ class SimulationController(QObject):
     # --------------------------------------------------------------- recording
 
     def start_recording(self) -> None:
+        """Record every frame from now on to a new file in the output directory."""
         if self._recorder is not None or self.engine is None:
             return
-
-        def describe(engine) -> dict:
-            radar = engine.radar
-            return {
-                "radar_frequency_hz": float(radar.frequency_hz),
-                "radar_power_watts": float(radar.power_watts),
-                "radar_gain_db": float(radar.antenna_gain_db),
-                "radar_position_m": json.dumps([float(v) for v in radar.position]),
-                "scan_rate_rpm": float(radar.scan_rate_rpm),
-                "beamwidth_deg": float(np.degrees(radar.beamwidth_rad)),
-            }
-
+        name = self.config.name if self.config else ""
         try:
-            self.output_dir.mkdir(parents=True, exist_ok=True)
-            recorder = FlightRecorder(output_dir=str(self.output_dir))
-            recorder.start_recording(
-                {**self.call(describe), "scenario": self.config.name if self.config else ""}
+            description, seed, dt = self.call(
+                lambda engine: (scenario_dict(engine, name), engine.seed, engine.dt)
+            )
+            recorder = RecordingWriter(
+                str(default_recording_path(str(self.output_dir), name)), description, seed=seed, dt=dt
             )
         except Exception as exc:
             logger.exception("Recording could not start")
@@ -441,12 +438,31 @@ class SimulationController(QObject):
         self.recording_changed.emit(True)
         self.notice.emit("Recording started", "info")
 
+    def _write_recording(self, frame: FrameState) -> None:
+        assert self._recorder is not None
+        try:
+            self._recorder.write(frame)
+        except Exception as exc:  # a full disk must not stop the simulation
+            logger.exception("Recording failed")
+            recorder, self._recorder = self._recorder, None
+            try:
+                recorder.close()
+            except Exception:
+                logger.exception("Recording could not be closed")
+            self.notice.emit(f"Recording stopped: {exc}", "error")
+            self.recording_changed.emit(False)
+
     def stop_recording(self) -> Optional[str]:
         recorder, self._recorder = self._recorder, None
         if recorder is None:
             return None
+        path: Optional[str] = None
         try:
-            path = recorder.stop_recording()
+            frames = recorder.frames_written
+            path = recorder.close()
+            if frames == 0:
+                Path(path).unlink(missing_ok=True)  # nothing was recorded
+                path = None
         except Exception as exc:
             logger.exception("Recording could not be written")
             self.notice.emit(f"Could not save the recording: {exc}", "error")
@@ -464,7 +480,11 @@ class SimulationController(QObject):
 
     def open_replay(self, path: str) -> bool:
         try:
-            replay = ReplayLoader(path)
+            # Format 2 holds the frames themselves; format 1 (RadarSim 4) only
+            # the ground truth, from which a simpler picture is rebuilt.
+            replay: Union[Recording, ReplayLoader] = (
+                Recording(path) if recording_version(path) >= 2 else ReplayLoader(path)
+            )
         except Exception as exc:
             self.notice.emit(f"Could not open recording: {exc}", "error")
             return False
@@ -478,6 +498,7 @@ class SimulationController(QObject):
             self.thread.pause()
         self._replay = replay
         self._replay_time = 0.0
+        self._replay_shown = None
         self.mode_changed.emit("replay")
         self._emit_replay_frame()
         self._replay_timer.start()
@@ -500,6 +521,24 @@ class SimulationController(QObject):
     def replaying(self) -> bool:
         return self._replay is not None
 
+    def _recorded_frame(self, recording: Recording) -> FrameState:
+        """
+        The recorded frame for the replay time. Playing on, it carries the plots
+        and events made since the frame before; after a jump the displays are
+        told to start afresh and get the plots of the last seconds and every
+        event so far.
+        """
+        index = recording.index_at(self._replay_time)
+        now = float(recording.times[index])
+        last = self._replay_shown
+        if last is not None and last <= now <= last + 2.0:
+            frame = recording.frame(index, plots_since=last, events_since=last)
+        else:
+            self.replay_jumped.emit()
+            frame = recording.frame(index, plots_since=now - REPLAY_PLOT_WINDOW_S, events_since=-np.inf)
+        self._replay_shown = now
+        return frame
+
     def seek(self, time_s: float) -> None:
         if self._replay is not None:
             self._replay_time = min(max(time_s, 0.0), self._replay.duration)
@@ -513,9 +552,13 @@ class SimulationController(QObject):
         self._emit_replay_frame()
 
     def _emit_replay_frame(self) -> None:
+        assert self._replay is not None
         try:
-            state = self._replay.get_state_at_time(self._replay_time)
-            frame = _frame_from_replay(state, self._replay, self.latest)
+            if isinstance(self._replay, Recording):
+                frame = self._recorded_frame(self._replay)
+            else:
+                state = self._replay.get_state_at_time(self._replay_time)
+                frame = _frame_from_replay(state, self._replay, self.latest)
         except Exception as exc:
             logger.exception("Replay failed")
             self.notice.emit(f"The recording could not be played: {exc}", "error")
@@ -526,33 +569,13 @@ class SimulationController(QObject):
         self.replay_position.emit(self._replay_time, self._replay.duration)
 
 
+REPLAY_PLOT_WINDOW_S = 15.0  # plots shown again after a jump: one slow scan
+
+
 def _stable_id(target_id) -> int:
     """Integer id for a recorded target; the same in every run, unlike ``hash``."""
     text = str(target_id)
     return int(text) if text.isdigit() else zlib.crc32(text.encode("utf-8")) % 100_000
-
-
-def _record_dict(frame: FrameState) -> dict:
-    return {
-        "time": frame.time,
-        "targets": [
-            {
-                "id": t.target_id,
-                "name": t.name,
-                "affiliation": t.affiliation,
-                "type": t.target_type,
-                "position": list(t.position),
-                "velocity": list(t.velocity),
-                "rcs_m2": t.rcs_m2,
-                "has_jammer": t.jammer_active,
-                "range_km": t.range_m / 1000.0,
-                "azimuth_rad": t.azimuth,
-                "snr_db": t.snr_db,
-                "is_detected": t.detected,
-            }
-            for t in frame.targets
-        ],
-    }
 
 
 def _frame_from_replay(state, replay: ReplayLoader, template: Optional[FrameState]) -> FrameState:

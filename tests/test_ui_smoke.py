@@ -126,14 +126,42 @@ def test_bad_scenario_keeps_current_run(app, window, tmp_path):
 
 
 def test_recording_and_replay(app, window):
+    from radarsim.io.recording import Recording
+
+    window.controller.set_speed(10.0)
     window.controller.start_recording()
-    spin(app, timeout=1.5)
+    start = window.controller.latest.time
+    assert spin(app, lambda: window.controller.latest.time > start + 15.0, timeout=20.0)
+    live = window.controller.latest
     path = window.controller.stop_recording()
-    assert path and Path(path).exists()
+    window.controller.set_speed(1.0)
+    assert path and Path(path).exists() and Path(path).name.startswith("basic_tracking_")
+    recording = Recording(path)
+    assert recording.scenario_name == "Basic Tracking" and len(recording.plots) > 0
+
     assert window.controller.open_replay(path)
     assert spin(app, lambda: window.controller.replaying and window.controller.latest.targets)
+    # The replay shows what the radar showed: its plots and its tracks.
+    window.controller.seek(recording.duration)
+    assert spin(app, lambda: window.controller.latest.time == pytest.approx(recording.times[-1]))
+    last = window.controller.latest
+    assert last.tracks and len(last.tracks) == len(recording.frame(recording.frame_count - 1).tracks)
+    assert last.plots  # the plots of the last seconds, handed over after the jump
+    assert {t.name for t in last.targets} == {t.name for t in live.targets}
+    window.controller.seek(0.0)
+    assert spin(app, lambda: window.controller.latest.time == pytest.approx(recording.times[0]))
     window.controller.close_replay()
     assert not window.controller.replaying
+
+
+def test_a_recording_with_nothing_in_it_leaves_no_file(app, window):
+    window.controller.pause()
+    spin(app, timeout=0.3)
+    before = set(window.controller.output_dir.glob("*.h5"))
+    window.controller.start_recording()
+    assert window.controller.stop_recording() is None
+    assert set(window.controller.output_dir.glob("*.h5")) == before
+    window.controller.play()
 
 
 def test_network_scenario_shows_the_other_radar_and_switches_between_them(app, window):

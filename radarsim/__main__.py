@@ -29,7 +29,13 @@ def main(argv: list[str] | None = None) -> int:
     if args.headless:
         if args.scenario is None:
             parser.error("--headless needs a scenario file")
-        return run_headless(args.scenario, duration_s=args.duration, seed=args.seed, out_path=args.out)
+        return run_headless(
+            args.scenario,
+            duration_s=args.duration,
+            seed=args.seed,
+            out_path=args.out,
+            record_path=args.record,
+        )
 
     try:
         from radarsim.ui.main_window import MainWindow, ensure_application

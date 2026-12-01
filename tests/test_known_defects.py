@@ -82,28 +82,16 @@ targets:
     engine.step()
 
 
-def test_recorder_accepts_target_id_key(tmp_path):
-    from radarsim.simulation.recorder import FlightRecorder
-
-    recorder = FlightRecorder(output_dir=str(tmp_path))
-    recorder.start_recording({"radar_frequency_hz": 10e9})
-    recorder.record_state(
-        {"time": 0.0, "targets": [{"target_id": 1001, "position": [1, 2, 3]}]}
-    )
-    assert recorder.stop_recording() is not None
-
-
 def test_replay_accepts_non_integer_target_ids(tmp_path):
     from radarsim.io.replay_loader import ReplayLoader
-    from radarsim.simulation.recorder import FlightRecorder
 
-    recorder = FlightRecorder(output_dir=str(tmp_path))
-    recorder.start_recording({"radar_frequency_hz": 10e9})
-    for t in (0.0, 0.1):
-        recorder.record_state(
-            {"time": t, "targets": [{"id": "target_0", "position": [t, 0, 0]}]}
-        )
-    path = recorder.stop_recording()
+    from .v1_recording import write_v1_recording
+
+    path = write_v1_recording(
+        str(tmp_path / "v1.h5"),
+        {"radar_frequency_hz": 10e9},
+        [{"time": t, "targets": [{"id": "target_0", "position": [t, 0, 0]}]} for t in (0.0, 0.1)],
+    )
     with ReplayLoader(path) as replay:
         assert len(replay.metadata.target_ids) == 1
 

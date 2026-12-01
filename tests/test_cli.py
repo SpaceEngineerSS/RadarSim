@@ -39,3 +39,25 @@ def test_version_flag_prints_package_version(capsys):
         main(["--version"])
     assert exit_info.value.code == 0
     assert __version__ in capsys.readouterr().out
+
+
+def test_headless_run_records_for_replay(tmp_path):
+    from radarsim.io.recording import Recording
+
+    path = tmp_path / "run.h5"
+    stream = io.StringIO()
+    code = run_headless(
+        str(SCENARIOS / "basic_tracking.json"), duration_s=20.0, seed=3, stream=stream, record_path=str(path)
+    )
+    assert code == 0 and "recorded" in stream.getvalue()
+    recording = Recording(str(path))
+    assert recording.seed == 3
+    assert recording.frame_count == round(20.0 / recording.dt)
+    assert abs(recording.duration + recording.dt - 20.0) < 1e-6
+    assert len(recording.plots) > 0 and len(recording.tracks) > 0
+
+
+def test_main_takes_the_record_option(tmp_path, capsys):
+    path = tmp_path / "main.h5"
+    assert main(["--headless", "basic_tracking", "--duration", "3", "--record", str(path)]) == 0
+    assert path.exists() and "recorded" in capsys.readouterr().out

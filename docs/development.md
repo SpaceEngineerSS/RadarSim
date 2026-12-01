@@ -27,7 +27,7 @@ radarsim/
   physics/      radar equation, propagation, clutter, RCS, ECM, terrain, metrics
   signal/       waveforms, CFAR, pulse-Doppler, antenna patterns, SAR/ISAR
   tracking/     Kalman, EKF, track manager, monopulse
-  simulation/   engine, objects, frames, events, analysis, recorder, headless runner,
+  simulation/   engine, objects, frames, events, analysis, imaging, headless runner,
                 multi-radar network
   io/           scenario schema, loader, exporter, replay, reports
   ui/           desktop interface (theme, widgets, views, panels, controller)

@@ -227,10 +227,10 @@ def test_reset_keeps_the_jammers_switched_on():
 
 def test_replay_places_a_late_target_by_its_own_time_column(tmp_path):
     from radarsim.io.replay_loader import ReplayLoader
-    from radarsim.simulation.recorder import FlightRecorder
 
-    recorder = FlightRecorder(output_dir=str(tmp_path))
-    recorder.start_recording({"radar_frequency_hz": 3e9})
+    from .v1_recording import write_v1_recording
+
+    states = []
     for step in range(11):
         t = float(step)
         targets = [{"id": 1, "name": "early", "position": [1000.0 * t, 0.0, 0.0], "velocity": [1000.0, 0.0, 0.0]}]
@@ -238,8 +238,8 @@ def test_replay_places_a_late_target_by_its_own_time_column(tmp_path):
             targets.append(
                 {"id": 2, "name": "late", "position": [0.0, 500.0 * (t - 6.0), 0.0], "velocity": [0.0, 500.0, 0.0]}
             )
-        recorder.record_state({"time": t, "targets": targets})
-    replay = ReplayLoader(recorder.stop_recording())
+        states.append({"time": t, "targets": targets})
+    replay = ReplayLoader(write_v1_recording(str(tmp_path / "v1.h5"), {"radar_frequency_hz": 3e9}, states))
     try:
         early = {t.name: t for t in replay.get_state_at_time(3.0).targets}
         assert set(early) == {"early"}

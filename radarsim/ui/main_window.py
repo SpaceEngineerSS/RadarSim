@@ -366,6 +366,7 @@ class MainWindow(QMainWindow):
         c.notice.connect(lambda text, kind: self.toasts.show(text, kind))
         c.recording_changed.connect(self._on_recording)
         c.replay_position.connect(self.transport.set_replay_position)
+        c.replay_jumped.connect(self._replay_jumped)
         c.settings_changed.connect(self._resync_settings)
         c.dirty_changed.connect(self._on_dirty)
         self.tabs.currentChanged.connect(self._on_tab)
@@ -434,13 +435,22 @@ class MainWindow(QMainWindow):
         if self._confirm_discard():
             self.controller.load_scenario(path)
 
+    def _reset_views(self) -> None:
+        """Empty the displays of what they remember (plots, labels); the selection stays."""
+        for view in self.views.values():
+            view.reset()
+            view.set_selected(self.selected_id)
+
+    def _replay_jumped(self) -> None:
+        self._reset_views()
+        self.event_log.clear()
+
     def _select_radar(self, index) -> None:
         if index is None:
             return
         self.controller.select_radar(int(index))
         # Plots and afterglow belong to the radar that made them.
-        for view in self.views.values():
-            view.reset()
+        self._reset_views()
         self._fit_pending = True
         self.controller.refresh()
 

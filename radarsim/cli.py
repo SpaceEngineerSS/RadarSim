@@ -50,8 +50,14 @@ def run_headless(
     seed: Optional[int] = None,
     out_path: Optional[str] = None,
     stream: Optional[TextIO] = None,
+    record_path: Optional[str] = None,
 ) -> int:
-    """Run a scenario without the GUI; returns a process exit code."""
+    """
+    Run a scenario without the GUI; returns a process exit code.
+
+    ``out_path`` takes the looks as a table (.csv or .json); ``record_path``
+    takes a recording of every step (.h5) that the desktop interface can replay.
+    """
     if stream is None:
         stream = sys.stdout
     loader = ScenarioLoader(resolve_scenario(scenario_path))
@@ -65,7 +71,19 @@ def run_headless(
     duration = config.duration_s if duration_s is None else duration_s
 
     started = time.perf_counter()
-    log = engine.run(duration)
+    if record_path:
+        from radarsim.io.exporter import scenario_dict
+        from radarsim.io.recording import RecordingWriter
+        from radarsim.simulation.frame import build_frame
+
+        description = scenario_dict(engine, config.name, config.description, duration)
+        with RecordingWriter(record_path, description, seed=engine.seed, dt=engine.dt) as recorder:
+            for _ in range(int(round(duration / engine.dt))):
+                engine.step()
+                recorder.write(build_frame(engine, engine.dt, include_rd_map=False))
+        log = engine.log
+    else:
+        log = engine.run(duration)
     elapsed = time.perf_counter() - started
 
     print(f"{config.name}  ({duration:g} s simulated in {elapsed:.2f} s)", file=stream)
@@ -103,6 +121,8 @@ def run_headless(
                 writer.writeheader()
                 writer.writerows(rows)
         print(f"wrote {len(rows)} looks to {out_path}", file=stream)
+    if record_path:
+        print(f"recorded {int(round(duration / engine.dt))} frames to {record_path}", file=stream)
     return 0
 
 
@@ -113,6 +133,9 @@ def add_headless_arguments(parser) -> None:
     parser.add_argument("--duration", type=float, default=None, help="simulated time [s]")
     parser.add_argument("--seed", type=int, default=None, help="random seed")
     parser.add_argument("--out", default=None, help="write looks to a .csv or .json file")
+    parser.add_argument(
+        "--record", default=None, metavar="FILE.h5", help="record the run for replay in the interface"
+    )
     parser.add_argument(
         "--list", action="store_true", help="list the built-in scenarios and exit"
     )
