@@ -124,7 +124,8 @@ def test_f16_releases_decoy_and_chaff_from_alpha():
         [350.0, -50.0, -10.0]
     )
     np.testing.assert_allclose(decoy.position, expected)
-    assert engine.cfar is not None and engine.cfar_loss_db > 1.0
+    # 16 reference cells of 16 pulses each: 0.35 dB, against 2 dB for one pulse.
+    assert engine.cfar is not None and 0.3 < engine.cfar_loss_db < 0.4
 
     looks = _looks(engine, 120.0)
     assert min(r.time for r in looks[decoy.target_id]) >= 30.0

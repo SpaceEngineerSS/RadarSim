@@ -43,7 +43,7 @@ from radarsim.physics.ecm import (
     jammer_received_power_watts,
 )
 from radarsim.physics.geometry import azimuth_from_enu, enu_from_polar, wrap_to_pi
-from radarsim.physics.metrics import calculate_pd_swerling, cfar_loss_db
+from radarsim.physics.metrics import calculate_pd_swerling, cfar_loss_for_dwell_db
 from radarsim.physics.propagation import (
     beyond_horizon,
     grazing_angle_rad,
@@ -462,7 +462,6 @@ class SimulationEngine:
         self.clutter_velocity_spread_mps = clutter_velocity_spread_mps
         self.clutter_sectors: List[ClutterSector] = list(clutter_sectors or [])
         self.cfar = cfar
-        self._cfar_loss_cache: Tuple[Any, float] = (None, 0.0)
 
         # Snapshots for reset()
         self._initial_radar_state = copy.deepcopy(radar.state)
@@ -1169,22 +1168,26 @@ class SimulationEngine:
         """Targets deployed at the current simulation time."""
         return [t for t in self.targets if t.is_active(self.current_time)]
 
-    @property
-    def cfar_loss_db(self) -> float:
-        """CFAR loss of the configured detector at the configured Pfa [dB]."""
+    def cfar_loss_for(self, n_pulses: Optional[int] = None) -> float:
+        """
+        CFAR loss of the configured detector for a dwell of ``n_pulses`` [dB].
+
+        Evaluated for a Swerling-1 target at Pd = 0.5; across the Swerling cases
+        and Pd from 0.2 to 0.9 the loss moves by less than 0.01 dB.
+        """
         if self.cfar is None:
             return 0.0
-        key = (self.cfar, self.probability_false_alarm)
-        if self._cfar_loss_cache[0] != key:
-            self._cfar_loss_cache = (
-                key,
-                cfar_loss_db(
-                    self.cfar.cfar_type,
-                    self.cfar.reference_cells,
-                    self.probability_false_alarm,
-                ),
-            )
-        return self._cfar_loss_cache[1]
+        return cfar_loss_for_dwell_db(
+            self.cfar.cfar_type,
+            self.cfar.reference_cells,
+            self.probability_false_alarm,
+            n_pulses=self.effective_pulses if n_pulses is None else n_pulses,
+        )
+
+    @property
+    def cfar_loss_db(self) -> float:
+        """CFAR loss at the current dwell [dB]."""
+        return self.cfar_loss_for()
 
     # ------------------------------------------------------------------ dwell
 
@@ -1577,7 +1580,9 @@ class SimulationEngine:
             receiver_clipping_loss_db = limiter.clipping_loss_db
             receiver_overloaded = limiter.overloaded
 
-        pd = self._calculate_pd(snr_db - self.cfar_loss_db, swerling_model, n_pulses=n_pulses)
+        pd = self._calculate_pd(
+            snr_db - self.cfar_loss_for(n_pulses), swerling_model, n_pulses=n_pulses
+        )
         is_detected = bool(draw and illuminated and self.rng.random() < pd)
 
         measured_range = measured_az = measured_el = float("nan")

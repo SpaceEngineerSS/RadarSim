@@ -426,3 +426,101 @@ def cfar_loss_db(
     snr_cfar = threshold / u_half - 1.0
     snr_ideal = np.log(pfa) / np.log(0.5) - 1.0  # Pd = Pfa^(1/(1+SNR))
     return float(10.0 * np.log10(snr_cfar / snr_ideal))
+
+
+def _ca_reference_grid(reference_cells: int, n_pulses: int, points: int) -> Tuple[np.ndarray, np.ndarray]:
+    """Values and probability weights of the cell-averaging noise estimate."""
+    # The mean of M reference cells, each the sum of N unit-mean exponentials.
+    # Spaced evenly in log(Z): the false-alarm rate is set by the rare low
+    # estimates, which a grid of equal probabilities would not resolve.
+    estimate = stats.gamma(reference_cells * n_pulses, scale=1.0 / reference_cells)
+    edges = np.geomspace(estimate.ppf(1e-30), estimate.ppf(1.0 - 1e-14), points + 1)
+    return np.sqrt(edges[1:] * edges[:-1]), np.diff(estimate.cdf(edges))
+
+
+@functools.lru_cache(maxsize=512)
+def ca_cfar_multiplier(reference_cells: int, pfa: float, n_pulses: int = 1) -> float:
+    """
+    Threshold multiplier alpha of a cell-averaging CFAR after integration.
+
+    The test compares the sum of N square-law pulses with alpha times the mean
+    of M reference cells of the same statistic. In noise the estimate is gamma
+    distributed, and alpha solves E[P(sum > alpha Z)] = Pfa. For N = 1 this is
+    the closed form alpha = M (Pfa^(-1/M) - 1) (Richards 2005, Sec. 16.3).
+    """
+    if reference_cells < 1 or n_pulses < 1 or not 0.0 < pfa < 1.0:
+        raise ValueError("invalid CFAR parameters")
+    values, weights = _ca_reference_grid(reference_cells, n_pulses, 4000)
+
+    def error(log_alpha: float) -> float:
+        achieved = np.sum(weights * special.gammaincc(n_pulses, np.exp(log_alpha) * values))
+        return float(np.log(max(achieved, 1e-300)) - np.log(pfa))
+
+    return float(np.exp(optimize.brentq(error, -12.0, 12.0)))
+
+
+def ca_cfar_pd(
+    snr_db: float, reference_cells: int, pfa: float, swerling_case: int = 1, n_pulses: int = 1
+) -> float:
+    """
+    Detection probability of a cell-averaging CFAR in homogeneous noise.
+
+    The fixed-threshold Pd is averaged over the distribution of the adaptive
+    threshold alpha Z.
+    """
+    alpha = ca_cfar_multiplier(reference_cells, pfa, n_pulses)
+    values, weights = _ca_reference_grid(reference_cells, n_pulses, 400)
+    keep = weights > 1e-9  # the Pd average, unlike Pfa, is not made in the tails
+    values, weights = values[keep], weights[keep]
+    conditional_pfa = np.clip(special.gammaincc(n_pulses, alpha * values), 1e-300, 1.0 - 1e-12)
+    pd = [calculate_pd_swerling(snr_db, float(p), swerling_case, n_pulses) for p in conditional_pfa]
+    return float(np.sum(weights * np.array(pd)) / np.sum(weights))
+
+
+@functools.lru_cache(maxsize=512)
+def ca_cfar_loss_db(
+    reference_cells: int,
+    pfa: float = 1e-6,
+    swerling_case: int = 1,
+    n_pulses: int = 1,
+    pd: float = 0.5,
+) -> float:
+    """
+    Loss of a cell-averaging CFAR against a detector that knows the noise level,
+    for the fluctuation model and the number of pulses in use [dB].
+
+    Integration shrinks the loss: M reference cells of N pulses each estimate
+    the noise from M N samples.
+    """
+
+    def required_snr_db(probability_of) -> float:
+        return float(optimize.brentq(lambda snr: probability_of(snr) - pd, -30.0, 60.0, xtol=1e-4))
+
+    adaptive = required_snr_db(
+        lambda snr: ca_cfar_pd(snr, reference_cells, pfa, swerling_case, n_pulses)
+    )
+    ideal = required_snr_db(lambda snr: calculate_pd_swerling(snr, pfa, swerling_case, n_pulses))
+    return adaptive - ideal
+
+
+def cfar_loss_for_dwell_db(
+    cfar_type: str,
+    reference_cells: int,
+    pfa: float = 1e-6,
+    swerling_case: int = 1,
+    n_pulses: int = 1,
+) -> float:
+    """
+    CFAR loss for a dwell of ``n_pulses`` on a target of the given Swerling case.
+
+    Cell averaging is evaluated directly (``ca_cfar_loss_db``). For GO, SO and
+    OS the exact single-pulse Swerling-1 excess over CA at the same number of
+    noise samples M N is added, which is where those detectors differ.
+    """
+    cfar_type = cfar_type.upper()
+    loss = ca_cfar_loss_db(int(reference_cells), float(pfa), int(swerling_case), int(n_pulses))
+    if cfar_type == "CA":
+        return loss
+    samples = int(reference_cells) * int(n_pulses)
+    samples += samples % 2
+    return loss + cfar_loss_db(cfar_type, samples, pfa) - cfar_loss_db("CA", samples, pfa)
