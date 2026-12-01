@@ -130,7 +130,9 @@ class NumberField(QDoubleSpinBox):
         self.setSingleStep(step or 10 ** -decimals * 10)
         self.setSuffix(f" {unit}" if unit else "")
         self.setAlignment(Qt.AlignmentFlag.AlignRight)
-        self.setButtonSymbols(QDoubleSpinBox.ButtonSymbols.NoButtons)
+        # The step buttons are hidden by the style sheet (zero width). Asking Qt
+        # for NoButtons as well leaves the edit field one pixel wide under a
+        # style sheet, and the number is not drawn.
         self.setKeyboardTracking(False)
         self.setMinimumWidth(104)
         # The wheel belongs to the scrolling panel unless the field was clicked.

@@ -174,3 +174,39 @@ def test_every_view_takes_frames_with_plots(app, window):
     for view in window.views.values():
         view.ingest(frame)
         view.reset()
+
+
+def test_imaging_window_makes_an_isar_and_a_sar_image(app, window):
+    assert window.controller.load_scenario(str(SCENARIOS / "close_air_combat.yaml"))
+    assert spin(app, lambda: window.controller.latest is not None and window.controller.latest.time > 1.0)
+    window._open_imaging()
+    imaging = window._imaging
+    assert imaging.isVisible()
+    imaging.compute()
+    assert "Select an object" in imaging.summary.text()
+
+    bandit = window.controller.latest.targets[0]
+    window._select(bandit.target_id)
+    imaging.compute()
+    assert spin(app, lambda: imaging.result is not None, timeout=20.0)
+    assert imaging.result.kind == "isar" and imaging.result.title == bandit.name
+    assert "Resolution" in imaging.summary.text()
+
+    imaging.mode.set_value("sar")
+    imaging._set_mode("sar")
+    imaging.swath.setValue(200)
+    imaging.result = None
+    imaging.compute()
+    assert spin(app, lambda: imaging.result is not None, timeout=40.0)
+    assert imaging.result.kind == "sar"
+    assert imaging.run.isEnabled()
+    imaging.close()
+
+
+def test_number_fields_have_room_for_their_number(app, window):
+    from radarsim.ui.widgets import NumberField
+
+    fields = [f for f in window.findChildren(NumberField) if f.isVisible()]
+    assert len(fields) >= 9
+    for field in fields:
+        assert field.lineEdit().width() > 0.6 * field.width(), field.text()

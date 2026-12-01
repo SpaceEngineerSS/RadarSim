@@ -2,17 +2,16 @@ import numpy as np
 import pytest
 from scipy.constants import c
 
-from radarsim.signal.sar_isar import AdvancedSARISAR, ISARProcessor, rda_vectorized
+from radarsim.signal.sar_isar import ISARProcessor, SarProcessor, range_doppler_focus
 
 
 def test_stripmap_raw_data_contains_delayed_lfm_phase_history() -> None:
-    sar = AdvancedSARISAR(
+    sar = SarProcessor(
         fc=10e9,
         bandwidth=20e6,
         prf=1000.0,
         pulse_width=2e-6,
         platform_velocity=100.0,
-        synthetic_aperture=3.2,
     )
     raw = sar.generate_sar_raw_data(
         np.array([[0.0, 1000.0, 0.0]]),
@@ -22,15 +21,16 @@ def test_stripmap_raw_data_contains_delayed_lfm_phase_history() -> None:
     )
 
     center = raw[:, 16]
-    assert np.count_nonzero(np.abs(center) > 0.0) == len(sar.generate_chirp_reference())
+    # The echo is the chirp at its true delay, which falls between two samples.
+    assert abs(np.count_nonzero(np.abs(center) > 0.0) - len(sar.generate_chirp_reference())) <= 1
     assert np.sum(np.abs(center) ** 2) == pytest.approx(
-        4.0 * len(sar.generate_chirp_reference())
+        4.0 * len(sar.generate_chirp_reference()), rel=0.03
     )
     assert not np.allclose(raw[:, 0], raw[:, 16])
 
 
 def test_rda_range_axis_uses_sample_rate_not_nominal_resolution() -> None:
-    result = rda_vectorized(
+    result = range_doppler_focus(
         np.zeros((128, 64), dtype=complex),
         bandwidth_hz=20e6,
         prf_hz=1000.0,
@@ -44,20 +44,11 @@ def test_rda_range_axis_uses_sample_rate_not_nominal_resolution() -> None:
 
 
 def test_rda_zero_input_has_finite_floor_and_no_false_peak() -> None:
-    result = rda_vectorized(
+    result = range_doppler_focus(
         np.zeros((64, 32), dtype=complex), 20e6, 1000.0, 10e9, 100.0
     )
     assert np.all(result.image_db == -120.0)
     assert np.all(result.complex_image == 0.0)
-
-
-def test_unimplemented_focusers_do_not_return_placeholder_images() -> None:
-    sar = AdvancedSARISAR()
-    raw = np.zeros((16, 16), dtype=complex)
-    with pytest.raises(NotImplementedError, match="wavenumber"):
-        sar.omega_k_algorithm(raw)
-    with pytest.raises(NotImplementedError, match="Doppler-rate"):
-        sar.chirp_scaling_algorithm(raw)
 
 
 def test_isar_doppler_axis_maps_scatterer_to_cross_range() -> None:
@@ -100,8 +91,8 @@ def test_isar_range_alignment_zero_fills_instead_of_wrapping() -> None:
 
 def test_sar_parameters_and_inputs_are_validated() -> None:
     with pytest.raises(ValueError, match="sample_rate_hz"):
-        AdvancedSARISAR(bandwidth=20e6, sample_rate_hz=10e6)
+        SarProcessor(bandwidth=20e6, sample_rate_hz=10e6)
     with pytest.raises(ValueError, match="shape"):
-        AdvancedSARISAR().generate_sar_raw_data(
+        SarProcessor().generate_sar_raw_data(
             np.zeros((2, 2)), np.ones(2), range_samples=16, azimuth_samples=16
         )

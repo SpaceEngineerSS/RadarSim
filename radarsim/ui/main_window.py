@@ -46,6 +46,7 @@ from .controller import SimulationController
 from .i18n import LANGUAGES, language, tr
 from .panels.analysis import CoveragePanel, MonteCarloPanel
 from .panels.events import EventLog
+from .panels.imaging import ImagingWindow
 from .panels.inspector import Inspector
 from .panels.objects import ObjectsPanel
 from .panels.settings import SettingsPanel, engine_snapshot
@@ -161,6 +162,7 @@ class MainWindow(QMainWindow):
         self.settings = QSettings("RadarSim", "RadarSim")
         self.controller = SimulationController(data_dir() / "recordings", self)
         self.selected_id: Optional[int] = None
+        self._imaging: Optional[ImagingWindow] = None
         self.editing = False
         self.profile = self.settings.value("view/profile", "auto")
         self._frame_received = 0.0
@@ -348,6 +350,7 @@ class MainWindow(QMainWindow):
         self.editor_action = action(tools, tr("Scenario editor"), self._toggle_editor, "Ctrl+Shift+E", True)
         action(tools, tr("Detection coverage"), lambda: self._open_drawer(1))
         action(tools, tr("Monte Carlo check"), lambda: self._open_drawer(2))
+        action(tools, tr("Imaging (SAR / ISAR)…"), self._open_imaging, "Ctrl+I")
         self.record_action = action(tools, tr("Record session"), self._toggle_record, "Ctrl+R", True)
 
         help_menu = bar.addMenu(tr("&Help"))
@@ -561,6 +564,13 @@ class MainWindow(QMainWindow):
     def _toggle_drawer(self) -> None:
         sizes = self.vertical.sizes()
         self.vertical.setSizes([sizes[0] + sizes[1], 0] if sizes[1] > 0 else [int(sum(sizes) * 0.72), int(sum(sizes) * 0.28)])
+
+    def _open_imaging(self) -> None:
+        if self._imaging is None:
+            self._imaging = ImagingWindow(self.controller, lambda: self.selected_id, self)
+        self._imaging.show()
+        self._imaging.raise_()
+        self._imaging.activateWindow()
 
     def _open_drawer(self, index: int) -> None:
         self.drawer.setCurrentIndex(index)
