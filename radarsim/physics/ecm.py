@@ -1,13 +1,12 @@
 """
-Electronic Countermeasures (ECM) Simulation Module
-
-Implements noise jamming, deception jamming, chaff, and decoy effects
-for realistic radar electronic warfare simulation.
+Jamming: noise power at the radar, jammer-to-signal ratio and burn-through
+range, the receiver's hard limiter, and the states of a DRFM that pulls a
+range or velocity gate off its target.
 
 References:
-    - Schleher, "Electronic Warfare in the Information Age", Artech House, 1999
-    - Skolnik, "Radar Handbook", 3rd Ed., Chapter 24
-    - Van Brunt, "Applied ECM", Vol. 1-3, EW Engineering, 1978
+    Schleher, D. C., "Electronic Warfare in the Information Age", Artech
+        House, 1999
+    Skolnik, M. I. (ed.), "Radar Handbook", 3rd Ed., McGraw-Hill, 2008
 """
 
 from dataclasses import dataclass
@@ -85,6 +84,33 @@ def apply_receiver_hard_limiter(
     )
 
 
+def jammer_received_power_watts(
+    erp_watts: float,
+    range_m: float,
+    wavelength_m: float,
+    receive_gain: float,
+    bandwidth_ratio: float = 1.0,
+    loss_db: float = 0.0,
+) -> float:
+    """
+    Noise power a jammer puts into the receiver band [W].
+
+    One-way link: J = ERP G_r lambda^2 / ((4 pi)^2 R^2 L) min(1, B_r / B_j),
+    with G_r the gain of the radar antenna in the jammer's direction and the
+    bandwidth ratio the share of the jammer's spectrum inside the receiver.
+    """
+    if min(erp_watts, range_m, wavelength_m, receive_gain, bandwidth_ratio) <= 0.0:
+        raise ValueError("power, range, wavelength, gain and bandwidth ratio must be positive")
+    return float(
+        erp_watts
+        * receive_gain
+        * wavelength_m**2
+        / ((4.0 * np.pi) ** 2 * range_m**2)
+        * min(1.0, bandwidth_ratio)
+        * 10.0 ** (-loss_db / 10.0)
+    )
+
+
 @numba.jit(nopython=True, cache=True)
 def _calculate_jsr_jit(
     jammer_power: float,
@@ -114,7 +140,7 @@ def _calculate_jsr_jit(
     Returns:
         JSR [linear]
 
-    Reference: Schleher, Eq. 4.1
+    Reference: Schleher
     """
     if target_range < 1 or jammer_range < 1:
         return 0.0
@@ -224,7 +250,7 @@ class ECMSimulator:
 
         Burn-through range is where radar can detect target despite jamming.
 
-        Reference: Schleher (1999), Eq. 4.5
+        Reference: Schleher (1999)
 
         Self-screening jammer: S/J = Pt·Gt·σ·Bj / (4π·R²·Pj·Gj·Br) = SNR_req, so
         R_bt = sqrt((Pt · Gt · σ) / (Pj · Gj · 4π · SNR_req · Br/Bj)),
@@ -262,9 +288,7 @@ class ECMSimulator:
         return 0.0
 
 
-# ═══════════════════════════════════════════════════════════════════════
 # Digital radio-frequency memory deception
-# ═══════════════════════════════════════════════════════════════════════
 
 C_LIGHT = 299_792_458.0
 
@@ -292,7 +316,7 @@ class DRFMConfig:
         mode: 'rgpo' for range pull, 'vgpo' for velocity pull
         vgpo_accel_hz_per_s: Velocity gate pull acceleration [Hz/s]
 
-    Reference: Schleher (1999), Ch. 7
+    Reference: Schleher (1999)
     """
 
     power_watts: float = 500.0
@@ -340,14 +364,9 @@ class DRFMJammer:
         2. f_d_jam(t) = f_d_true + accel · t
         3. Pulls velocity gate away from true target Doppler
 
-    CPI Integration:
-        inject_into_cpi() adds phase-coherent false returns into the
-        Pulse-Doppler CPI data matrix at the offset range/Doppler bin.
-
     Reference:
-        - Schleher, "Electronic Warfare in the Information Age", 1999, Ch. 7
-        - Skolnik, "Radar Handbook", 3rd Ed., Ch. 24.3
-        - Developed by Mehmet Gümüş (github.com/SpaceEngineerSS)
+        - Schleher, "Electronic Warfare in the Information Age", 1999
+        - Skolnik, "Radar Handbook", 3rd Ed.
     """
 
     def __init__(self, config: Optional[DRFMConfig] = None) -> None:
@@ -429,86 +448,6 @@ class DRFMJammer:
             self._pull_offset_m = 0.0
             self._pull_offset_hz = 0.0
 
-    def inject_into_cpi(
-        self,
-        cpi_data: np.ndarray,
-        true_range_m: float,
-        true_velocity_mps: float,
-        amplitude: float,
-        range_resolution_m: float,
-        wavelength_m: float,
-        pri_s: float,
-        n_range_bins: int,
-    ) -> np.ndarray:
-        """
-        Inject DRFM false return into CPI data matrix.
-
-        Adds a phase-coherent pulse replica at the offset range/Doppler
-        position determined by the current pull state.
-
-        The injected signal maintains coherence with the radar's
-        LFM chirp (matched filter compatible) to survive range
-        compression and Doppler processing.
-
-        Args:
-            cpi_data: Raw CPI data [n_pulses, n_range_bins], complex
-            true_range_m: True target range [m]
-            true_velocity_mps: True target radial velocity [m/s]
-            amplitude: Signal amplitude (linear, from J/S)
-            range_resolution_m: Range resolution [m]
-            wavelength_m: Radar wavelength [m]
-            pri_s: Pulse repetition interval [s]
-            n_range_bins: Number of range bins
-
-        Returns:
-            Modified CPI data with injected false return
-
-        Reference: Schleher (1999), Eq. 7.4
-        """
-        if self.state not in (DRFMState.CAPTURE, DRFMState.PULL):
-            return cpi_data
-
-        n_pulses = cpi_data.shape[0]
-
-        # Calculate false target position
-        if self.config.mode == "rgpo":
-            false_range_m = true_range_m + self.false_range_offset_m
-            false_velocity_mps = true_velocity_mps
-        else:  # VGPO
-            false_range_m = true_range_m
-            # A Doppler offset dfd moves the apparent radial velocity by -dfd*lambda/2.
-            false_velocity_mps = (
-                true_velocity_mps - self._pull_offset_hz * wavelength_m / 2.0
-            )
-
-        # J/S gain: jammer is stronger than skin return
-        jammer_amplitude = amplitude * 10.0 ** (self.config.gain_over_skin_db / 20.0)
-
-        # Range bin for false target
-        false_range_bin = int(round(false_range_m / range_resolution_m))
-        if false_range_bin < 0 or false_range_bin >= n_range_bins:
-            return cpi_data
-
-        # Doppler phase for false target (phase-coherent with radar LFM)
-        n_idx = np.arange(n_pulses, dtype=np.float64)
-        # Same convention as PulseDopplerProcessor: fd = -2 v_r / lambda.
-        doppler_phase = -4.0 * np.pi * false_velocity_mps * n_idx * pri_s / wavelength_m
-        steering = jammer_amplitude * np.exp(1j * doppler_phase)
-
-        # Inject false return at offset range bin
-        # Use a narrow sinc response (same as legitimate target)
-        sinc_halfwidth = 2
-        sinc_idx = np.arange(-sinc_halfwidth, sinc_halfwidth + 1)
-        sinc_response = np.sinc(sinc_idx / 1.2).astype(np.complex128)
-        sinc_response /= np.linalg.norm(sinc_response)
-
-        for k, offset in enumerate(sinc_idx):
-            col = false_range_bin + offset
-            if 0 <= col < n_range_bins:
-                cpi_data[:, col] += steering * sinc_response[k]
-
-        return cpi_data
-
     @property
     def is_active(self) -> bool:
         """Check if jammer is producing false returns."""
@@ -547,97 +486,3 @@ class DRFMJammer:
             "retransmission_delay_s": self.retransmission_delay_s,
             "power_watts": self.config.power_watts,
         }
-
-
-def validate_burn_through_range() -> dict:
-    """
-    Self-consistency check of the self-screening burn-through range.
-
-    At R_bt the signal-to-jamming ratio from ``calculate_jsr`` must equal the
-    required SNR, i.e. JSR(R_bt) = -SNR_req [dB]; inside R_bt the radar burns
-    through (JSR lower), outside it is jammed.
-
-    Setup: Pt = 100 kW, Gt = 35 dB, Pj = 1 kW ERP, Gj = 6 dBi, Bj = 100 MHz,
-    Br = 1 MHz, sigma = 1 m^2, SNR_req = 13 dB.
-
-    Reference: Schleher (1999), Sec. 4.2 (self-screening jammer equation)
-    """
-    radar_power = 100e3
-    radar_gain_db = 35.0
-    radar_gain = 10 ** (radar_gain_db / 10)
-    radar_bw = 1e6
-
-    jammer_power = 1000.0
-    jammer_gain_db = 6.0
-    jammer_gain = 10 ** (jammer_gain_db / 10)
-    jammer_bw = 100e6
-
-    target_rcs = 1.0
-    snr_db = 13.0
-    snr_linear = 10 ** (snr_db / 10)
-
-    sim = ECMSimulator(radar_wavelength=0.03)
-    r_bt = sim.calculate_burn_through_range(
-        radar_power_watts=radar_power,
-        radar_gain_linear=radar_gain,
-        jammer_power_watts=jammer_power,
-        jammer_gain_linear=jammer_gain,
-        target_rcs_m2=target_rcs,
-        required_snr_linear=snr_linear,
-        radar_bandwidth_hz=radar_bw,
-        jammer_bandwidth_hz=jammer_bw,
-    )
-
-    def jsr_at(range_m: float) -> float:
-        position = np.array([range_m, 0.0, 0.0])
-        return sim.calculate_jsr(
-            radar_pos=np.zeros(3),
-            target_pos=position,
-            jammer_pos=position,
-            radar_power=radar_power,
-            radar_gain=radar_gain,
-            jammer_power=jammer_power,
-            target_rcs=target_rcs,
-            radar_bandwidth=radar_bw,
-            jammer_bandwidth=jammer_bw,
-            jammer_gain=jammer_gain,
-        )
-
-    jsr_at_burn_through_db = jsr_at(r_bt)
-    is_valid = (
-        abs(jsr_at_burn_through_db + snr_db) < 0.01
-        and jsr_at(0.5 * r_bt) < -snr_db
-        and jsr_at(2.0 * r_bt) > -snr_db
-    )
-
-    return {
-        "test_name": "Burn-Through Range Validation",
-        "reference": "Schleher (1999), Sec. 4.2",
-        "inputs": {
-            "radar_power_kw": radar_power / 1000,
-            "radar_gain_db": radar_gain_db,
-            "jammer_power_kw": jammer_power / 1000,
-            "jammer_gain_dbi": jammer_gain_db,
-            "target_rcs_m2": target_rcs,
-            "required_snr_db": snr_db,
-        },
-        "results": {
-            "burn_through_range_m": r_bt,
-            "burn_through_range_km": r_bt / 1000.0,
-            "jsr_at_burn_through_db": jsr_at_burn_through_db,
-        },
-        "validation": {
-            "expected_jsr_db": -snr_db,
-            "is_valid": is_valid,
-        },
-    }
-
-
-# Module validation
-if __name__ == "__main__":
-    result = validate_burn_through_range()
-    print("\n=== ECM Validation ===")
-    print(f"Test: {result['test_name']}")
-    print(f"Burn-through range: {result['results']['burn_through_range_km']:.2f} km")
-    print(f"J/S at burn-through: {result['results']['jsr_at_burn_through_db']:.2f} dB")
-    print(f"Valid: {'✓ PASS' if result['validation']['is_valid'] else '✗ FAIL'}")

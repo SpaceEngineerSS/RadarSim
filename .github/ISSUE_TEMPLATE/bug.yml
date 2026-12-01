@@ -1,0 +1,34 @@
+name: Something does not work
+description: A crash, a wrong display, a file that does not load
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: And what you expected instead. Paste the error message if there is one.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: How to reproduce it
+      description: The scenario (a built-in name, or attach the file), the seed, and the steps.
+      placeholder: |
+        radarsim --headless naval_battlegroup --seed 3
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: RadarSim version
+      description: "`radarsim --version`, or Help → About"
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: Operating system and Python version
+      placeholder: Windows 11, Python 3.12 (or the desktop build)
+    validations:
+      required: true

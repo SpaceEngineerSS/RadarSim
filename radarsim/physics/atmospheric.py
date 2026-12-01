@@ -125,7 +125,7 @@ class ITU_R_P676:
     def dry_air_pressure_hpa(
         total_pressure_hpa: float, temperature_c: float, water_vapor_density: float
     ) -> float:
-        """Dry-air pressure p = P_total - e, with e = rho * T / 216.7 (P.676 Eq. 4)."""
+        """Dry-air pressure p = P_total - e, with e = rho * T / 216.7 (P.676)."""
         vapor_pressure = water_vapor_density * (temperature_c + 273.15) / 216.7
         if vapor_pressure >= total_pressure_hpa:
             raise ValueError("water vapour pressure exceeds the total pressure")
@@ -266,57 +266,6 @@ class ITU_R_P676:
         oxygen = oxygen_specific * range_km * path_multiplier
         water = water_specific * range_km * path_multiplier
         return oxygen, water, oxygen + water
-
-
-def validate_itu_60ghz() -> dict:
-    gamma_o = ITU_R_P676.specific_attenuation_oxygen(60.0)
-    expected_gamma = 14.6234747964861
-    tolerance = 1e-9
-    return {
-        "test_parameters": {
-            "frequency_ghz": 60.0,
-            "temperature_c": 15.0,
-            "pressure_hpa": STANDARD_PRESSURE,
-        },
-        "computed_values": {"gamma_oxygen_dB_per_km": gamma_o},
-        "expected_values": {
-            "gamma_oxygen_dB_per_km": expected_gamma,
-            "tolerance_dB_per_km": tolerance,
-        },
-        "validation": {
-            "is_valid": abs(gamma_o - expected_gamma) <= tolerance,
-            "error_dB_per_km": abs(gamma_o - expected_gamma),
-            "reference": "ITU-R P.676-13 Annex 1",
-        },
-    }
-
-
-def validate_itu_xband() -> dict:
-    gamma_o = ITU_R_P676.specific_attenuation_oxygen(10.0)
-    gamma_w = ITU_R_P676.specific_attenuation_water_vapor(10.0)
-    gamma_total = gamma_o + gamma_w
-    max_oxygen = 0.02
-    return {
-        "test_parameters": {
-            "frequency_ghz": 10.0,
-            "temperature_c": 15.0,
-            "pressure_hpa": STANDARD_PRESSURE,
-            "water_vapor_gpm3": STANDARD_WATER_VAPOR_DENSITY,
-        },
-        "computed_values": {
-            "gamma_oxygen_dB_per_km": gamma_o,
-            "gamma_water_dB_per_km": gamma_w,
-            "gamma_total_dB_per_km": gamma_total,
-        },
-        "expected_values": {
-            "max_oxygen_dB_per_km": max_oxygen,
-        },
-        "validation": {
-            "is_valid": gamma_o < max_oxygen,
-            "oxygen_below_limit": gamma_o < max_oxygen,
-            "reference": "ITU-R P.676-13 Annex 1",
-        },
-    }
 
 
 @functools.lru_cache(maxsize=256)

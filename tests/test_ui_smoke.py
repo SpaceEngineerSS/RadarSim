@@ -20,10 +20,10 @@ SCENARIOS = Path(__file__).parents[1] / "radarsim" / "scenarios"
 
 @pytest.fixture(scope="module")
 def app():
+    # Settings live in the sandbox set up by conftest.py, never in the user's own.
     QSettings("RadarSim", "RadarSim").clear()
     application = ensure_application()
     yield application
-    QSettings("RadarSim", "RadarSim").clear()
 
 
 def spin(app, condition=lambda: False, timeout=5.0):
@@ -126,11 +126,115 @@ def test_bad_scenario_keeps_current_run(app, window, tmp_path):
 
 
 def test_recording_and_replay(app, window):
+    from radarsim.io.recording import Recording
+
+    window.controller.set_speed(10.0)
     window.controller.start_recording()
-    spin(app, timeout=1.5)
+    start = window.controller.latest.time
+    assert spin(app, lambda: window.controller.latest.time > start + 15.0, timeout=20.0)
+    live = window.controller.latest
     path = window.controller.stop_recording()
-    assert path and Path(path).exists()
+    window.controller.set_speed(1.0)
+    assert path and Path(path).exists() and Path(path).name.startswith("basic_tracking_")
+    recording = Recording(path)
+    assert recording.scenario_name == "Basic Tracking" and len(recording.plots) > 0
+
     assert window.controller.open_replay(path)
     assert spin(app, lambda: window.controller.replaying and window.controller.latest.targets)
+    # The replay shows what the radar showed: its plots and its tracks.
+    window.controller.seek(recording.duration)
+    assert spin(app, lambda: window.controller.latest.time == pytest.approx(recording.times[-1]))
+    last = window.controller.latest
+    assert last.tracks and len(last.tracks) == len(recording.frame(recording.frame_count - 1).tracks)
+    assert last.plots  # the plots of the last seconds, handed over after the jump
+    assert {t.name for t in last.targets} == {t.name for t in live.targets}
+    window.controller.seek(0.0)
+    assert spin(app, lambda: window.controller.latest.time == pytest.approx(recording.times[0]))
     window.controller.close_replay()
     assert not window.controller.replaying
+
+
+def test_a_recording_with_nothing_in_it_leaves_no_file(app, window):
+    window.controller.pause()
+    spin(app, timeout=0.3)
+    before = set(window.controller.output_dir.glob("*.h5"))
+    window.controller.start_recording()
+    assert window.controller.stop_recording() is None
+    assert set(window.controller.output_dir.glob("*.h5")) == before
+    window.controller.play()
+
+
+def test_network_scenario_shows_the_other_radar_and_switches_between_them(app, window):
+    assert window.controller.load_scenario(str(SCENARIOS / "radar_network.yaml"))
+    window.controller.set_speed(8.0)
+    def picture():
+        frame = window.controller.latest
+        return None if frame is None else frame.network
+
+    assert spin(app, lambda: picture() is not None)
+    assert spin(app, lambda: picture() is not None and bool(picture().jammer_fixes), timeout=20.0)
+    network = window.controller.latest.network
+    assert network.names == ("North site", "South site") and network.viewed == 0
+    assert [other.name for other in network.others] == ["South site"]
+    assert spin(app, lambda: window.header.radar_choice.isVisible())
+    assert window.header.radar_choice.count() == 2
+
+    window.header.radar_choice.setCurrentIndex(1)
+    assert spin(app, lambda: picture() is not None and picture().viewed == 1)
+    assert window.controller.latest.radar.name == "South site"
+    assert window.controller.latest.network.viewed == 1
+    assert spin(app, lambda: window.settings_panel.frequency.value() == pytest.approx(3.1))
+    # A radar setting goes to the radar on display, the weather to both.
+    window.controller.set_radar(power_watts=123e3)
+    window.controller.set_engine(rain_rate_mm_hr=4.0)
+    powers = window.controller.call(lambda e: [m.radar.power_watts for m in e.network_engines])
+    rain = window.controller.call(lambda e: [m.rain_rate_mm_hr for m in e.network_engines])
+    assert powers == [400e3, 123e3] and rain == [4.0, 4.0]
+
+    assert window.controller.load_scenario(str(SCENARIOS / "basic_tracking.json"))
+    assert spin(app, lambda: window.controller.latest is not None and picture() is None)
+    assert spin(app, lambda: not window.header.radar_choice.isVisible())
+
+
+def test_every_view_takes_frames_with_plots(app, window):
+    # The window hands each frame with detections to every view, shown or not.
+    frame = window.controller.latest
+    for view in window.views.values():
+        view.ingest(frame)
+        view.reset()
+
+
+def test_imaging_window_makes_an_isar_and_a_sar_image(app, window):
+    assert window.controller.load_scenario(str(SCENARIOS / "close_air_combat.yaml"))
+    assert spin(app, lambda: window.controller.latest is not None and window.controller.latest.time > 1.0)
+    window._open_imaging()
+    imaging = window._imaging
+    assert imaging.isVisible()
+    imaging.compute()
+    assert "Select an object" in imaging.summary.text()
+
+    bandit = window.controller.latest.targets[0]
+    window._select(bandit.target_id)
+    imaging.compute()
+    assert spin(app, lambda: imaging.result is not None, timeout=20.0)
+    assert imaging.result.kind == "isar" and imaging.result.title == bandit.name
+    assert "Resolution" in imaging.summary.text()
+
+    imaging.mode.set_value("sar")
+    imaging._set_mode("sar")
+    imaging.swath.setValue(200)
+    imaging.result = None
+    imaging.compute()
+    assert spin(app, lambda: imaging.result is not None, timeout=40.0)
+    assert imaging.result.kind == "sar"
+    assert imaging.run.isEnabled()
+    imaging.close()
+
+
+def test_number_fields_have_room_for_their_number(app, window):
+    from radarsim.ui.widgets import NumberField
+
+    fields = [f for f in window.findChildren(NumberField) if f.isVisible()]
+    assert len(fields) >= 9
+    for field in fields:
+        assert field.lineEdit().width() > 0.6 * field.width(), field.text()

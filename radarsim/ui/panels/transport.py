@@ -1,14 +1,26 @@
-"""Transport bar: play/pause, single step, restart, speed, record, replay scrubber."""
+"""
+Transport bar: play/pause, single step, restart, speed, the simulated time
+with the scenario's progress, record with its running time, and the replay
+scrubber.
+"""
+
+from typing import Optional
 
 from PySide6.QtCore import QSize, Qt, Signal
-from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QSlider, QToolButton
+from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QProgressBar, QSlider, QToolButton
 
 from ..i18n import tr
-from ..theme import SPACE
+from ..theme import SPACE, palette
 from ..theme.icons import icon
 from ..widgets import Segmented
 
 SPEEDS = (0.5, 1.0, 2.0, 5.0, 10.0)
+
+
+def clock_text(seconds: float) -> str:
+    h, rem = divmod(int(max(seconds, 0.0)), 3600)
+    m, s = divmod(rem, 60)
+    return f"{h:02d}:{m:02d}:{s:02d}"
 
 
 def _button(name: str, tip: str, checkable: bool = False) -> QToolButton:
@@ -16,6 +28,7 @@ def _button(name: str, tip: str, checkable: bool = False) -> QToolButton:
     button.setIcon(icon(name, 18))
     button.setIconSize(QSize(18, 18))
     button.setToolTip(tip)
+    button.setAccessibleName(tip)
     button.setCheckable(checkable)
     button.setAutoRaise(True)
     return button
@@ -54,8 +67,21 @@ class TransportBar(QFrame):
         layout.addWidget(self.speed)
 
         layout.addSpacing(SPACE.m)
+        self.clock = QLabel("T+00:00:00")
+        self.clock.setProperty("role", "value")
+        self.clock.setToolTip(tr("Simulated time, and the length of the scenario"))
+        layout.addWidget(self.clock)
+        self.progress = QProgressBar()
+        self.progress.setRange(0, 1000)
+        self.progress.setTextVisible(False)
+        self.progress.setFixedSize(120, 6)
+        self.progress.setAccessibleName(tr("Scenario progress"))
+        layout.addWidget(self.progress)
+
+        layout.addSpacing(SPACE.m)
         self.scrub = QSlider(Qt.Orientation.Horizontal)
         self.scrub.setRange(0, 1000)
+        self.scrub.setAccessibleName(tr("Position in the recording"))
         self.scrub.sliderMoved.connect(lambda v: self.seek_requested.emit(v / 1000.0 * self._duration))
         self.scrub.setVisible(False)
         layout.addWidget(self.scrub, 1)
@@ -71,28 +97,58 @@ class TransportBar(QFrame):
         self.leave_replay.setVisible(False)
         layout.addWidget(self.leave_replay)
 
-        self.record = _button("record", tr("Record to HDF5"), checkable=True)
+        self.record_label = QLabel("")
+        self.record_label.setProperty("role", "value")
+        self.record_label.setStyleSheet(f"color: {palette().error};")
+        self.record_label.setVisible(False)
+        layout.addWidget(self.record_label)
+        self.record = _button("record", tr("Record the session (Ctrl+R)"), checkable=True)
         self.record.toggled.connect(self.record_toggled)
         layout.addWidget(self.record)
         self._duration = 1.0
+        self._time = 0.0
+        self._record_start: Optional[float] = None
+        self._replaying = False
 
     def set_running(self, running: bool) -> None:
         self.play.setIcon(icon("pause" if running else "play", 18))
         self.step.setEnabled(not running)
 
+    def set_time(self, seconds: float, scenario_duration_s: Optional[float]) -> None:
+        """Simulated time now; the bar fills over the scenario's nominal length."""
+        self._time = seconds
+        text = f"T+{clock_text(seconds)}"
+        has_length = bool(scenario_duration_s) and not self._replaying
+        if has_length:
+            text += f" / {clock_text(scenario_duration_s)}"
+            self.progress.setValue(int(min(seconds / scenario_duration_s, 1.0) * 1000))
+        self.progress.setVisible(has_length)
+        if self.clock.text() != text:
+            self.clock.setText(text)
+        if self._record_start is not None:
+            recorded = f"REC {clock_text(seconds - self._record_start)[3:]}"
+            if self.record_label.text() != recorded:
+                self.record_label.setText(recorded)
+
     def set_recording(self, recording: bool) -> None:
         self.record.blockSignals(True)
         self.record.setChecked(recording)
         self.record.blockSignals(False)
-        self.record.setIcon(icon("record", 18, "#e2685e" if recording else None))
+        self.record.setIcon(icon("record", 18, palette().error if recording else None))
+        self._record_start = self._time if recording else None
+        self.record_label.setText("REC 00:00" if recording else "")
+        self.record_label.setVisible(recording)
 
     def set_replay(self, active: bool) -> None:
+        self._replaying = active
         self.scrub.setVisible(active)
         self.replay_label.setVisible(active)
         self.leave_replay.setVisible(active)
         self.record.setVisible(not active)
         self.restart.setVisible(not active)
         self.step.setVisible(not active)
+        if active:
+            self.progress.setVisible(False)
 
     def set_replay_position(self, time_s: float, duration_s: float) -> None:
         self._duration = max(duration_s, 1e-6)

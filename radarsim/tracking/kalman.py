@@ -1,17 +1,12 @@
-# Developed by Mehmet Gümüş (@SpaceEngineerSS) - RadarSim v2.x
 """
-Linear Kalman Filter for Radar Target Tracking
+Constant-velocity Kalman filter on [x, y, vx, vy] with position measurements.
 
-Implements a Constant Velocity (CV) motion model for Track-While-Scan (TWS)
-radar systems. Uses standard Kalman filter equations for prediction and update.
-
-State Vector: [x, y, vx, vy]^T
-    - x, y: Position in Cartesian coordinates (meters)
-    - vx, vy: Velocity components (m/s)
+Process noise is continuous white-noise acceleration, so the covariance added
+over a revisit interval does not depend on how many steps it is split into.
 
 Reference:
-    - Bar-Shalom, Y. "Estimation with Applications to Tracking and Navigation", 2001
-    - Blackman, S. "Design and Analysis of Modern Tracking Systems", 1999
+    Bar-Shalom, Y., Li, X. R. & Kirubarajan, T., "Estimation with Applications
+        to Tracking and Navigation", Wiley, 2001
 """
 
 from dataclasses import dataclass
@@ -149,7 +144,7 @@ class LinearKalmanFilter:
         many steps it is split into, so tracking quality is independent of
         the simulation step size.
 
-        Reference: Bar-Shalom, Li & Kirubarajan (2001), Eq. 6.2.2-12
+        Reference: Bar-Shalom, Li & Kirubarajan (2001)
         """
         q = self.process_noise**2  # [m^2/s^3] for a 1 s correlation
         dt2, dt3 = dt * dt, dt * dt * dt
@@ -192,10 +187,16 @@ class LinearKalmanFilter:
         return KalmanState(x=x_pred, P=P_pred)
 
     def update(
-        self, state: KalmanState, measurement: Tuple[float, float]
+        self,
+        state: KalmanState,
+        measurement: Tuple[float, float],
+        measurement_covariance: Optional[np.ndarray] = None,
     ) -> KalmanState:
         """
         Update state with measurement.
+
+        ``measurement_covariance`` is the 2 x 2 covariance of this measurement;
+        without it the filter's own isotropic R is used.
 
         Update equations:
             y = z - H * x          (innovation)
@@ -212,12 +213,13 @@ class LinearKalmanFilter:
             Updated state
         """
         z = np.array(measurement, dtype=np.float64)
+        R = self.R if measurement_covariance is None else np.asarray(measurement_covariance)
 
         # Innovation (measurement residual)
         y = z - self.H @ state.x
 
         # Innovation covariance
-        S = self.H @ state.P @ self.H.T + self.R
+        S = self.H @ state.P @ self.H.T + R
 
         # Kalman gain
         K = np.linalg.solve(S, self.H @ state.P).T
@@ -227,7 +229,7 @@ class LinearKalmanFilter:
 
         # Covariance update (Joseph form for numerical stability)
         I_KH = np.eye(4) - K @ self.H
-        P_new = I_KH @ state.P @ I_KH.T + K @ self.R @ K.T
+        P_new = I_KH @ state.P @ I_KH.T + K @ R @ K.T
 
         return KalmanState(x=x_new, P=0.5 * (P_new + P_new.T))
 

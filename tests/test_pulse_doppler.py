@@ -14,7 +14,6 @@ References:
     - Richards (2005), "Fundamentals of Radar Signal Processing", 2nd Ed.
     - Skolnik (2008), "Radar Handbook", 3rd Ed.
 
-Developed by Mehmet Gümüş (github.com/SpaceEngineerSS)
 """
 
 import numpy as np
@@ -22,10 +21,6 @@ import pytest
 
 from radarsim.signal.antenna_pattern import AntennaPattern
 from radarsim.signal.pulse_doppler import C_LIGHT, PulseDopplerProcessor
-
-# ═══════════════════════════════════════════════════════════════════
-# TEST FIXTURES
-# ═══════════════════════════════════════════════════════════════════
 
 
 @pytest.fixture
@@ -58,9 +53,7 @@ def sband_processor():
     )
 
 
-# ═══════════════════════════════════════════════════════════════════
-# TEST 1: MATCHED FILTER GAIN
-# ═══════════════════════════════════════════════════════════════════
+# Matched filter gain
 
 
 class TestMatchedFilterGain:
@@ -70,7 +63,7 @@ class TestMatchedFilterGain:
     Expected: G_mf = 10·log10(B·T) [dB]
     For B=5MHz, T=10μs: G_mf = 10·log10(50) ≈ 16.99 dB
 
-    Reference: Richards (2005), Eq. 4.6
+    Reference: Richards (2005)
     """
 
     def test_processing_gain_value(self, xband_processor):
@@ -113,9 +106,7 @@ class TestMatchedFilterGain:
         )
 
 
-# ═══════════════════════════════════════════════════════════════════
-# TEST 2: MTI DC NULL (>60 dB SUPPRESSION)
-# ═══════════════════════════════════════════════════════════════════
+# MTI null at zero Doppler
 
 
 class TestMTIDCNull:
@@ -127,7 +118,7 @@ class TestMTIDCNull:
 
     In practice, numerical precision limits null depth to ~300 dB.
 
-    Reference: Richards (2005), Ch. 3.4
+    Reference: Richards (2005)
     """
 
     def test_2pulse_dc_null(self):
@@ -203,9 +194,7 @@ class TestMTIDCNull:
         )
 
 
-# ═══════════════════════════════════════════════════════════════════
-# TEST 3: TARGET LOCALIZATION (±1 BIN)
-# ═══════════════════════════════════════════════════════════════════
+# Target in the right bin
 
 
 class TestTargetLocalization:
@@ -215,7 +204,7 @@ class TestTargetLocalization:
     Place a target at known coordinates and check that the peak
     in the R-D map matches within ±1 bin tolerance.
 
-    Reference: Richards (2005), Ch. 4
+    Reference: Richards (2005)
     """
 
     def test_single_target_range(self, xband_processor):
@@ -327,9 +316,7 @@ class TestTargetLocalization:
         assert rd.velocity_axis_mps[peak[0]] == pytest.approx(expected, abs=bin_width)
 
 
-# ═══════════════════════════════════════════════════════════════════
-# TEST 4: BLIND SPEED CALCULATION
-# ═══════════════════════════════════════════════════════════════════
+# Blind speed calculation
 
 
 class TestBlindSpeed:
@@ -339,7 +326,7 @@ class TestBlindSpeed:
     For X-band (10 GHz), λ=0.03m, PRF=1kHz:
     v_blind = 0.03 × 1000 / 2 = 15 m/s
 
-    Reference: Richards (2005), Eq. 3.16
+    Reference: Richards (2005)
     """
 
     def test_xband_blind_speed(self, xband_processor):
@@ -364,16 +351,14 @@ class TestBlindSpeed:
         assert abs(sband_processor.blind_speeds_mps[0] - expected) < 0.05
 
 
-# ═══════════════════════════════════════════════════════════════════
-# TEST 5: ANTENNA PATTERN
-# ═══════════════════════════════════════════════════════════════════
+# Antenna pattern
 
 
 class TestAntennaPattern:
     """
     Verify antenna pattern calculations.
 
-    Reference: Skolnik (2008), Ch. 9
+    Reference: Skolnik (2008)
     """
 
     def test_boresight_gain(self):
@@ -403,9 +388,7 @@ class TestAntennaPattern:
         assert g0 > g1 > g5, "Gain must decrease with angle"
 
 
-# ═══════════════════════════════════════════════════════════════════
-# TEST 6: INTEGRATION (R-D MAP STRUCTURE)
-# ═══════════════════════════════════════════════════════════════════
+# Shape of the range-Doppler map
 
 
 class TestRangeDopplerMap:
@@ -497,34 +480,85 @@ class TestRangeDopplerMap:
             PulseDopplerProcessor(prf_hz=1000.0, pulse_width_s=1e-3)
 
 
-# ═══════════════════════════════════════════════════════════════════
-# SELF-VALIDATION (standalone runner)
-# ═══════════════════════════════════════════════════════════════════
+# ------------------------------------------- range window, clutter, 2-D CFAR
 
-if __name__ == "__main__":
-    from radarsim.signal.antenna_pattern import validate_antenna_patterns
-    from radarsim.signal.pulse_doppler import validate_pulse_doppler
 
-    print("=" * 60)
-    print("PULSE-DOPPLER VALIDATION SUITE")
-    print("=" * 60)
+def test_range_window_places_the_echo_on_a_shifted_range_axis():
+    processor = PulseDopplerProcessor(
+        prf_hz=2000.0, n_pulses=32, n_range_bins=256, bandwidth_hz=5e6, pulse_width_s=10e-6,
+        frequency_hz=10e9, range_start_m=18_000.0,
+    )
+    assert processor.range_axis_m[0] == 18_000.0
+    assert processor.max_instrumented_range_m == pytest.approx(18_000.0 + 255 * 29.979, rel=1e-4)
+    rd = processor.process_cpi(
+        np.array([20_000.0, 5_000.0]),  # the second echo arrives before the window opens
+        np.array([0.0, 0.0]),
+        np.array([processor.amplitude_for_output_snr(1e4)] * 2),
+        noise_power=1.0,
+        seed=1,
+    )
+    row, column = np.unravel_index(np.argmax(rd.data_linear), rd.data_linear.shape)
+    assert rd.range_axis_m[column] == pytest.approx(20_000.0, abs=30.0)
+    assert rd.velocity_axis_mps[row] == pytest.approx(0.0, abs=0.5)
+    # Nothing else stands out: the 5 km echo is not in the record.
+    masked = rd.data_linear.copy()
+    masked[:, column - 4 : column + 5] = 0.0
+    assert masked.max() < 0.01 * rd.data_linear.max()
+    with pytest.raises(ValueError):
+        PulseDopplerProcessor(range_start_m=-1.0)
 
-    pd_results = validate_pulse_doppler()
-    for name, r in pd_results.items():
-        status = "✓ PASS" if r.get("pass", False) else "✗ FAIL"
-        print(f"\n{status} | {name}")
-        for k, v in r.items():
-            if k != "pass":
-                print(f"    {k}: {v}")
 
-    print("\n" + "=" * 60)
-    print("ANTENNA PATTERN VALIDATION")
-    print("=" * 60)
+def test_synthetic_clutter_has_the_requested_power_and_doppler_spectrum():
+    processor = PulseDopplerProcessor(
+        prf_hz=1000.0, n_pulses=256, n_range_bins=128, bandwidth_hz=1e6, pulse_width_s=1e-6,
+        frequency_hz=3e9, window_type="none",
+    )
+    power = np.linspace(1.0, 50.0, 128)
+    clutter = processor.generate_clutter(power, doppler_std_hz=20.0, doppler_hz=-100.0, seed=3)
+    assert clutter.shape == (256, 128)
+    assert np.mean(np.abs(clutter) ** 2 / power) == pytest.approx(1.0, rel=0.03)
+    spectrum = np.mean(np.abs(np.fft.fft(clutter, axis=0)) ** 2 / power, axis=1)
+    frequencies = np.fft.fftfreq(256, d=1e-3)
+    mean = np.sum(frequencies * spectrum) / spectrum.sum()
+    std = np.sqrt(np.sum((frequencies - mean) ** 2 * spectrum) / spectrum.sum())
+    assert mean == pytest.approx(-100.0, abs=3.0)
+    assert std == pytest.approx(20.0, rel=0.1)
+    with pytest.raises(ValueError):
+        processor.generate_clutter(np.ones(5), 1.0)
 
-    ant_results = validate_antenna_patterns()
-    for name, r in ant_results.items():
-        status = "✓ PASS" if r.get("pass", False) else "✗ FAIL"
-        print(f"\n{status} | {name}")
-        for k, v in r.items():
-            if k != "pass":
-                print(f"    {k}: {v}")
+
+def test_canceller_removes_the_clutter_ridge_from_the_map():
+    def ridge_to_floor(mti_order: int) -> float:
+        processor = PulseDopplerProcessor(
+            prf_hz=1000.0, n_pulses=64, n_range_bins=128, bandwidth_hz=1e6, pulse_width_s=1e-6,
+            frequency_hz=3e9, mti_order=mti_order,
+        )
+        rd = processor.process_cpi(
+            np.array([]), np.array([]), np.array([]), noise_power=1.0, seed=2,
+            clutter_power=np.full(128, 1e4), clutter_doppler_std_hz=5.0,
+        )
+        zero = np.argmin(np.abs(rd.velocity_axis_mps))
+        far = np.abs(rd.velocity_axis_mps) > 10.0
+        return rd.data_linear[zero].mean() / rd.data_linear[far].mean()
+
+    assert ridge_to_floor(0) > 1e4
+    assert ridge_to_floor(1) < 0.01 * ridge_to_floor(0)
+
+
+def test_vectorised_two_dimensional_cfar_equals_the_cell_by_cell_definition():
+    from radarsim.signal.cfar import CFARDetector
+
+    rng = np.random.default_rng(9)
+    power = rng.exponential(1.0, (40, 56))
+    power[20, 30] = 400.0
+    detector = CFARDetector(reference_cells=3, guard_cells=1, pfa=1e-4)
+    detections, thresholds = detector.detect_2d(power, db_input=False)
+    margin, guard = 4, 1
+    count = (2 * margin + 1) ** 2 - (2 * guard + 1) ** 2
+    multiplier = CFARDetector.ca_multiplier(count, 1e-4)
+    for row, column in ((4, 4), (20, 30), (35, 51), (17, 9)):
+        outer = power[row - margin : row + margin + 1, column - margin : column + margin + 1].sum()
+        inner = power[row - guard : row + guard + 1, column - guard : column + guard + 1].sum()
+        assert thresholds[row, column] == pytest.approx(multiplier * (outer - inner) / count)
+    assert detections[20, 30] and detections.sum() <= 3
+    assert not thresholds[:margin].any() and not thresholds[:, -margin:].any()  # edges untouched

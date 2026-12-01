@@ -18,10 +18,8 @@ References:
     - Julier & Uhlmann (1997)
     - Poisel (2012)
     - Blackman (1986)
-    - Developed by Mehmet Gümüş (github.com/SpaceEngineerSS)
 """
 
-import time
 
 import numpy as np
 import pytest
@@ -38,9 +36,7 @@ from radarsim.simulation.network_manager import (
     TrackAssociator,
 )
 
-# ═══════════════════════════════════════════════════════════════════
-# TEST 1: COVARIANCE INTERSECTION — CORE PROPERTY
-# ═══════════════════════════════════════════════════════════════════
+# Covariance intersection
 
 
 class TestCovarianceIntersection:
@@ -143,9 +139,7 @@ class TestCovarianceIntersection:
         assert gain >= 0.0, f"Fusion gain {gain:.1f} dB < 0"
 
 
-# ═══════════════════════════════════════════════════════════════════
-# TEST 2: MULTI-ESTIMATE CI
-# ═══════════════════════════════════════════════════════════════════
+# Covariance intersection of several estimates
 
 
 class TestMultiEstimateCI:
@@ -235,16 +229,14 @@ class TestMultiEstimateCI:
         )
 
 
-# ═══════════════════════════════════════════════════════════════════
-# TEST 3: STROBE TRIANGULATION
-# ═══════════════════════════════════════════════════════════════════
+# Strobe triangulation
 
 
 class TestStrobeTriangulation:
     """
     Verify jammer triangulation via AOA bearing intersection.
 
-    Reference: Poisel (2012), Ch. 3
+    Reference: Poisel (2012)
     """
 
     def test_perfect_3_strobes(self):
@@ -373,16 +365,14 @@ class TestStrobeTriangulation:
         assert result is None
 
 
-# ═══════════════════════════════════════════════════════════════════
-# TEST 4: GDOP
-# ═══════════════════════════════════════════════════════════════════
+# GDOP
 
 
 class TestGDOP:
     """
     Verify Geometric Dilution of Precision.
 
-    Reference: Blackman (1986), Ch. 8
+    Reference: Blackman (1986)
     """
 
     def test_orthogonal_best_gdop(self):
@@ -413,9 +403,7 @@ class TestGDOP:
         assert gdop_3 <= gdop_2, f"3-radar GDOP {gdop_3:.2f} > 2-radar {gdop_2:.2f}"
 
 
-# ═══════════════════════════════════════════════════════════════════
-# TEST 5: LATENCY MODEL
-# ═══════════════════════════════════════════════════════════════════
+# Latency model
 
 
 class TestLatencyModel:
@@ -466,16 +454,14 @@ class TestLatencyModel:
         assert model.pending_count == 0
 
 
-# ═══════════════════════════════════════════════════════════════════
-# TEST 6: TRACK-TO-TRACK ASSOCIATION
-# ═══════════════════════════════════════════════════════════════════
+# Track-to-track association
 
 
 class TestTrackAssociation:
     """
     Verify T2TA matching.
 
-    Reference: Blackman (1986), Ch. 6
+    Reference: Blackman (1986)
     """
 
     def test_nearby_tracks_associate(self):
@@ -511,9 +497,7 @@ class TestTrackAssociation:
         assert len(pairs) == 2
 
 
-# ═══════════════════════════════════════════════════════════════════
-# TEST 7: NETWORK MANAGER INTEGRATION
-# ═══════════════════════════════════════════════════════════════════
+# Network manager integration
 
 
 class TestNetworkManager:
@@ -654,28 +638,14 @@ class TestNetworkManager:
         jammer_locs = nm.triangulate_jammers(current_time=0.1)
         assert len(jammer_locs) == 1
 
-        est_pos, _ = jammer_locs[0]
+        est_pos = jammer_locs[0].position
         error = np.linalg.norm(est_pos - jammer_true)
         assert error < 100, f"Triangulation error {error:.1f}m"
 
 
-# ═══════════════════════════════════════════════════════════════════
-# TEST 8: PERFORMANCE BENCHMARK
-# ═══════════════════════════════════════════════════════════════════
-
-
-class TestPerformance:
-    """
-    Verify O(N²) fusion scales for 100 targets × 5 radars.
-
-    Target: < 100ms for full fusion cycle.
-    """
-
-    def test_100_targets_5_radars(self):
-        """100 targets × 5 radars fusion in < 100ms."""
+class TestManyTracks:
+    def test_100_tracks_from_each_of_5_radars(self):
         nm = NetworkManager(link_delay_ms=0, association_gate_m=2000)
-
-        # Register 5 radars
         for i in range(5):
             angle = 2 * np.pi * i / 5
             pos = np.array([50000 * np.cos(angle), 50000 * np.sin(angle)])
@@ -691,13 +661,10 @@ class TestPerformance:
                 tracks.append(NetworkTrack(f"{nid}:{t}", nid, state, cov, 0.0))
             nm.submit_tracks(nid, tracks, current_time=0.0)
 
-        # Time the fusion
-        start = time.perf_counter()
         fused = nm.fuse(current_time=0.0)
-        elapsed_ms = (time.perf_counter() - start) * 1000
 
-        assert elapsed_ms < 5000, f"Fusion took {elapsed_ms:.0f}ms > 5000ms"
-        assert len(fused) >= 100  # At least as many as base tracks
-        print(
-            f"[BENCHMARK] 100 targets × 5 radars: {elapsed_ms:.1f}ms, {len(fused)} fused tracks"
-        )
+        # Every local track ends in exactly one fused track.
+        assert 100 <= len(fused) <= 500
+        assert sum(len(track.source_nodes) for track in fused) == 500
+        # and no fused track holds two tracks of one radar.
+        assert all(len(set(track.source_nodes)) == len(track.source_nodes) for track in fused)

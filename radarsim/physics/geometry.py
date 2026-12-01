@@ -13,7 +13,7 @@ Angles:
 Radial velocity is positive for a receding target (range rate dR/dt > 0).
 
 Reference: IEEE Std 686-2017 (radar terminology); ENU frame as in
-Bar-Shalom, Li & Kirubarajan (2001), Sec. 1.4.
+Bar-Shalom, Li & Kirubarajan (2001).
 """
 
 from typing import Tuple

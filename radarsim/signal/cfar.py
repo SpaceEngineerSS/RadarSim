@@ -183,34 +183,26 @@ class CFARDetector:
         if min(power.shape) <= 2 * margin:
             return detections, thresholds
 
+        # Sums over the outer and the guard rectangle of every cell at once, from
+        # one summed-area table.
         integral = np.pad(power, ((1, 0), (1, 0))).cumsum(0).cumsum(1)
+        rows, columns = power.shape
 
-        def rectangle_sum(r0: int, c0: int, r1: int, c1: int) -> float:
-            return float(
-                integral[r1, c1]
-                - integral[r0, c1]
-                - integral[r1, c0]
-                + integral[r0, c0]
+        def box_sums(half: int) -> np.ndarray:
+            size = 2 * half + 1
+            sums = (
+                integral[size:, size:]
+                - integral[:-size, size:]
+                - integral[size:, :-size]
+                + integral[:-size, :-size]
             )
+            trim = margin - half
+            return sums[trim : sums.shape[0] - trim, trim : sums.shape[1] - trim]
 
         multiplier = self.ca_multiplier(training_count, self.pfa)
-        for row in range(margin, power.shape[0] - margin):
-            for column in range(margin, power.shape[1] - margin):
-                outer = rectangle_sum(
-                    row - margin,
-                    column - margin,
-                    row + margin + 1,
-                    column + margin + 1,
-                )
-                inner = rectangle_sum(
-                    row - guard,
-                    column - guard,
-                    row + guard + 1,
-                    column + guard + 1,
-                )
-                threshold = multiplier * (outer - inner) / training_count
-                thresholds[row, column] = threshold
-                detections[row, column] = power[row, column] > threshold
+        inner = slice(margin, rows - margin), slice(margin, columns - margin)
+        thresholds[inner] = multiplier * (box_sums(margin) - box_sums(guard)) / training_count
+        detections[inner] = power[inner] > thresholds[inner]
         return detections, thresholds
 
     @staticmethod

@@ -1,13 +1,12 @@
-# Close Air Combat
+# Close air combat
 #
-# Purpose: AESA sector scan against two manoeuvring fighters that try to leave
-#          the scan volume.
-# Geometry (ENU: x East, y North, z Up; azimuth clockwise from North):
-#   Own-ship flies North at 8 km. The radar rasters +/-60 deg about North at
-#   120 deg/s. Bandit 1 starts at about +22 deg and breaks right at a constant
-#   9 deg/s (about 4.7 g at 250 m/s); Bandit 2 starts at about -31 deg and
-#   drifts out of the sector to the West.
-# Reference: AN/APG-77 / AN/APG-81 class parameters (open literature)
+# A fighter radar in sector scan against two fighters that try to leave the
+# scan volume. Own-ship flies North at 8 km. The radar rasters +/-60 deg about
+# North at 120 deg/s. Bandit 1 starts at about +22 deg and breaks right at a
+# constant 9 deg/s (about 4.7 g at its 290 m/s); Bandit 2 starts at about
+# -31 deg and drifts out of the sector to the West.
+#
+# Coordinates: ENU (x East, y North, z Up); azimuth clockwise from North.
 
 scenario:
   name: "Close Air Combat"
@@ -22,6 +21,9 @@ radar:
   power_watts: 20000
   prf_hz: 10000
   pulse_width_s: 5.0e-6
+  # Medium PRF: 15 km unambiguous, resolved over several PRFs in the dwell.
+  resolve_range_ambiguity: true
+  instrumented_range_km: 80
   antenna:
     gain_db: 42
     beamwidth_az_deg: 1.2
@@ -61,10 +63,11 @@ targets:
     ecm_type: "noise_spot"
     ecm_power_watts: 150
 
+# Surface values; the air along the path is the reference atmosphere scaled from them.
 environment:
-  temperature_c: -30
-  pressure_hpa: 350
-  water_vapor_gpm3: 1.0
+  temperature_c: 15
+  pressure_hpa: 1013.25
+  water_vapor_gpm3: 7.5
 
 simulation:
   enable_atmospheric_loss: true

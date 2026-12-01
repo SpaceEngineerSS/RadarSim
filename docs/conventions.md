@@ -5,7 +5,7 @@ These hold everywhere in the code, the scenario files and the interface.
 | Quantity | Convention |
 |---|---|
 | Frame | local East-North-Up: x East, y North, z Up, metres |
-| Altitude | z above the local ground plane; above mean sea level when terrain is loaded |
+| Altitude | z is the height above the curved surface of the Earth at the object's own position (above mean sea level when terrain is loaded); x and y are ground distances |
 | Azimuth | from North, positive clockwise (towards East); returned in (−180°, 180°] |
 | Elevation | from the horizontal plane, positive up |
 | Heading | direction of horizontal motion, same convention as azimuth |
@@ -19,5 +19,9 @@ The helpers in `radarsim.physics.geometry` (`polar_from_enu`, `enu_from_polar`,
 `azimuth_from_enu`, `wrap_to_pi`) are the only place these conversions are written
 out; everything else calls them.
 
-The extended Kalman filter keeps its own internal polar angle (`atan2(y, x)`) and
-is fed Cartesian positions by the tracker, so its convention never leaks out.
+The tracker follows the same conventions: a plot's azimuth is clockwise from
+North about the radar that made it, and the extended Kalman filter measures
+ground range and that azimuth.
+
+Covariances of position are in East and North, in m². Standard deviations of
+angles are in radians.

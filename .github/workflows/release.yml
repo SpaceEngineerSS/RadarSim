@@ -5,7 +5,11 @@ on:
     tags: ["v*"]
 
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   checks:
@@ -14,14 +18,25 @@ jobs:
   python-package:
     needs: checks
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: "3.11"
-      - run: python -m pip install build
+          python-version: "3.12"
+      - name: The tag is the version of the package
+        run: python tools/check_version.py "${GITHUB_REF_NAME#v}"
+      - run: python -m pip install build twine
       - run: python -m build
-      - uses: actions/upload-artifact@v4
+      - run: python -m twine check --strict dist/*
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/*
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: python-package
           path: dist/*
@@ -29,6 +44,11 @@ jobs:
   desktop:
     needs: checks
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
     strategy:
       fail-fast: false
       matrix:
@@ -40,34 +60,66 @@ jobs:
           - os: macos-latest
             platform: macos-arm64
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: "3.11"
+          python-version: "3.12"
           cache: pip
       - run: python -m pip install -e ".[gui,build]"
       - run: python -m PyInstaller --noconfirm --clean RadarSim.spec
       - name: Package (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
-        run: Compress-Archive -Path dist/RadarSim, README.md, LICENSE -DestinationPath "RadarSim-${{ github.ref_name }}-${{ matrix.platform }}.zip"
+        run: |
+          Copy-Item README.md, LICENSE, CHANGELOG.md dist/RadarSim/
+          Compress-Archive -Path dist/RadarSim -DestinationPath "RadarSim-${{ github.ref_name }}-${{ matrix.platform }}.zip"
       - name: Package (Linux)
         if: runner.os == 'Linux'
-        run: tar -czf "RadarSim-${{ github.ref_name }}-${{ matrix.platform }}.tar.gz" -C dist RadarSim
+        run: |
+          cp README.md LICENSE CHANGELOG.md dist/RadarSim/
+          tar -czf "RadarSim-${{ github.ref_name }}-${{ matrix.platform }}.tar.gz" -C dist RadarSim
       - name: Package (macOS)
         if: runner.os == 'macOS'
-        run: ditto -c -k --keepParent dist/RadarSim.app "RadarSim-${{ github.ref_name }}-${{ matrix.platform }}.zip"
-      - uses: actions/upload-artifact@v4
+        run: |
+          mkdir bundle
+          cp -R dist/RadarSim.app bundle/
+          cp README.md LICENSE CHANGELOG.md bundle/
+          ditto -c -k bundle "RadarSim-${{ github.ref_name }}-${{ matrix.platform }}.zip"
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: RadarSim-${{ github.ref_name }}-*
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: desktop-${{ matrix.platform }}
           path: RadarSim-${{ github.ref_name }}-*
 
-  publish:
+  pypi:
+    # Trusted publishing: PyPI accepts the upload because it comes from this
+    # workflow in this repository. No token is stored anywhere.
     needs: [python-package, desktop]
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: pypi
+      url: https://pypi.org/project/radarsim/
+    permissions:
+      id-token: write
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: python-package
+          path: dist
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+
+  github-release:
+    needs: [python-package, desktop]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: assets
           merge-multiple: true
@@ -76,22 +128,9 @@ jobs:
         run: sha256sum * > SHA256SUMS
       - name: Release notes from the changelog
         run: python tools/release_notes.py "${GITHUB_REF_NAME#v}" > notes.md
-      - uses: softprops/action-gh-release@v2
+      - uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
         with:
           name: RadarSim ${{ github.ref_name }}
           body_path: notes.md
           files: assets/*
           fail_on_unmatched_files: true
-
-  pages:
-    needs: checks
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.11"
-      - run: python -m pip install -e ".[docs]"
-      - run: python -m mkdocs gh-deploy --force

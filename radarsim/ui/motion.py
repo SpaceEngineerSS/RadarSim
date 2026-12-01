@@ -25,10 +25,6 @@ def set_reduced_motion(value: bool) -> None:
     _reduced = bool(value)
 
 
-def reduced_motion() -> bool:
-    return _reduced
-
-
 def ease_out() -> QEasingCurve:
     return QEasingCurve(QEasingCurve.Type.OutCubic)
 

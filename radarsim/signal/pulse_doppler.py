@@ -7,6 +7,8 @@ from dataclasses import dataclass, field
 import numpy as np
 from scipy.signal import fftconvolve, windows
 
+from radarsim.signal.waveforms import MODULATIONS, pulse_samples
+
 C_LIGHT = 299_792_458.0
 
 
@@ -34,7 +36,10 @@ class RangeDopplerMap:
 
 
 class PulseDopplerProcessor:
-    """Generate sampled LFM echoes and form calibrated range-Doppler maps."""
+    """
+    Generate sampled echoes of an LFM or phase-coded pulse and form calibrated
+    range-Doppler maps.
+    """
 
     _WINDOWS = {"none", "rectangular", "hann", "hamming", "taylor"}
 
@@ -49,8 +54,15 @@ class PulseDopplerProcessor:
         mti_order: int = 0,
         window_type: str = "hamming",
         sample_rate_hz: float | None = None,
+        range_start_m: float = 0.0,
+        modulation: str = "lfm",
     ) -> None:
+        if modulation not in MODULATIONS:
+            raise ValueError(f"modulation must be one of {MODULATIONS}")
+        self.modulation = modulation
         sample_rate_hz = bandwidth_hz if sample_rate_hz is None else sample_rate_hz
+        if range_start_m < 0.0:
+            raise ValueError("range_start_m cannot be negative")
         self._validate_configuration(
             prf_hz,
             n_pulses,
@@ -79,17 +91,14 @@ class PulseDopplerProcessor:
         self.range_sample_spacing_m = C_LIGHT / (2.0 * self.sample_rate_hz)
         self.max_unambiguous_range_m = C_LIGHT / (2.0 * self.prf_hz)
         self.max_unambiguous_velocity_mps = self.wavelength_m * self.prf_hz / 4.0
-        self.max_instrumented_range_m = (
-            self.n_range_bins - 1
-        ) * self.range_sample_spacing_m
+        self.set_range_window(range_start_m)
         self.tbp = self.bandwidth_hz * self.pulse_width_s
 
-        self._ref_chirp = self._generate_lfm_reference()
+        self._ref_chirp = pulse_samples(
+            modulation, self.bandwidth_hz, self.pulse_width_s, self.sample_rate_hz
+        )
         self._reference_energy = float(np.vdot(self._ref_chirp, self._ref_chirp).real)
         self.processing_gain_db = 10.0 * np.log10(self._reference_energy)
-        self.range_axis_m = (
-            np.arange(self.n_range_bins, dtype=float) * self.range_sample_spacing_m
-        )
         self.velocity_axis_mps = self._velocity_axis(self.n_pulses)
         self.blind_speeds_mps = [
             self.wavelength_m * self.prf_hz * order / 2.0
@@ -103,6 +112,15 @@ class PulseDopplerProcessor:
         self.nominal_processing_gain_linear = self._reference_energy * (
             self.n_pulses / self.window_enbw
         )
+
+    def set_range_window(self, range_start_m: float) -> None:
+        """Place the first range bin at ``range_start_m`` (the receive window opens then)."""
+        self.range_start_m = float(max(range_start_m, 0.0))
+        self.range_axis_m = (
+            self.range_start_m
+            + np.arange(self.n_range_bins, dtype=float) * self.range_sample_spacing_m
+        )
+        self.max_instrumented_range_m = float(self.range_axis_m[-1])
 
     @staticmethod
     def _validate_configuration(
@@ -169,7 +187,7 @@ class PulseDopplerProcessor:
                 instantaneous_ranges, self.max_unambiguous_range_m
             )
             delays = np.rint(
-                2.0 * apparent_ranges * self.sample_rate_hz / C_LIGHT
+                2.0 * (apparent_ranges - self.range_start_m) * self.sample_rate_hz / C_LIGHT
             ).astype(int)
             # Echo phase -4*pi*R(t)/lambda gives fd = -2*v_r/lambda (v_r > 0 receding).
             doppler_hz = -2.0 * velocity / self.wavelength_m
@@ -178,7 +196,7 @@ class PulseDopplerProcessor:
             echo = amplitude * self._ref_chirp * fast_phase
 
             for pulse_index, delay in enumerate(delays):
-                if delay >= self.n_range_bins:
+                if delay < 0 or delay >= self.n_range_bins:
                     continue
                 sample_count = min(len(echo), self.n_range_bins - delay)
                 cpi[pulse_index, delay : delay + sample_count] += (
@@ -204,7 +222,7 @@ class PulseDopplerProcessor:
         return arrays[0], arrays[1], arrays[2]
 
     def range_compress(self, cpi_data: np.ndarray) -> np.ndarray:
-        """Apply the unit-noise-gain LFM matched filter along fast time."""
+        """Apply the unit-noise-gain matched filter of the pulse along fast time."""
         cpi_data = np.asarray(cpi_data, dtype=np.complex128)
         if cpi_data.ndim != 2 or cpi_data.shape[1] != self.n_range_bins:
             raise ValueError(
@@ -244,7 +262,18 @@ class PulseDopplerProcessor:
         target_amplitudes: np.ndarray,
         noise_power: float = 1e-12,
         seed: int | None = None,
+        clutter_power: np.ndarray | None = None,
+        clutter_doppler_std_hz: float = 0.0,
+        clutter_doppler_hz: float = 0.0,
     ) -> RangeDopplerMap:
+        """
+        Form the range-Doppler map of one coherent processing interval.
+
+        ``clutter_power`` is the mean clutter power in each range bin after
+        pulse compression (same units as ``noise_power``); its slow-time samples
+        are complex Gaussian with a Gaussian Doppler spectrum of standard
+        deviation ``clutter_doppler_std_hz`` centred on ``clutter_doppler_hz``.
+        """
         raw_iq = self.generate_cpi(
             target_ranges_m,
             target_velocities_mps,
@@ -253,6 +282,10 @@ class PulseDopplerProcessor:
             seed,
         )
         compressed = self.range_compress(raw_iq)
+        if clutter_power is not None:
+            compressed = compressed + self.generate_clutter(
+                clutter_power, clutter_doppler_std_hz, clutter_doppler_hz, seed
+            )
         filtered = self.mti_cancel(compressed)
         rd_complex = self.doppler_fft(filtered)
         n_doppler = rd_complex.shape[0]
@@ -289,6 +322,34 @@ class PulseDopplerProcessor:
             window_enbw_bins=enbw,
         )
 
+    def generate_clutter(
+        self,
+        clutter_power: np.ndarray,
+        doppler_std_hz: float,
+        doppler_hz: float = 0.0,
+        seed: int | None = None,
+    ) -> np.ndarray:
+        """Slow-time clutter samples per range bin, shape (n_pulses, n_range_bins)."""
+        power = np.asarray(clutter_power, dtype=float)
+        if power.shape != (self.n_range_bins,) or np.any(power < 0.0) or doppler_std_hz < 0.0:
+            raise ValueError("clutter_power needs one non-negative value per range bin")
+        rng = np.random.default_rng(None if seed is None else seed + 1)
+        frequencies = np.fft.fftfreq(self.n_pulses, d=self.pri_s)
+        # Folded distance to the clutter's mean Doppler, so the spectrum wraps.
+        offset = (frequencies - doppler_hz + self.prf_hz / 2.0) % self.prf_hz - self.prf_hz / 2.0
+        if doppler_std_hz > 0.0:
+            spectrum = np.exp(-0.5 * (offset / doppler_std_hz) ** 2)
+        else:
+            spectrum = (np.abs(offset) == np.abs(offset).min()).astype(float)
+        spectrum = spectrum / spectrum.sum()
+        shape = (self.n_pulses, self.n_range_bins)
+        white = (rng.standard_normal(shape) + 1j * rng.standard_normal(shape)) / np.sqrt(2.0)
+        # ifft of sqrt(N S_k) w_k has unit mean power for a spectrum that sums to one.
+        samples = np.fft.ifft(
+            white * np.sqrt(self.n_pulses * spectrum)[:, np.newaxis], axis=0
+        ) * np.sqrt(self.n_pulses)
+        return samples * np.sqrt(power)[np.newaxis, :]
+
     def amplitude_for_output_snr(
         self, output_snr_linear: float, noise_power: float = 1.0
     ) -> float:
@@ -304,14 +365,6 @@ class PulseDopplerProcessor:
                 / self.nominal_processing_gain_linear
             )
         )
-
-    def _generate_lfm_reference(self) -> np.ndarray:
-        sample_count = max(1, int(round(self.pulse_width_s * self.sample_rate_hz)))
-        time = (
-            np.arange(sample_count, dtype=float) - (sample_count - 1.0) / 2.0
-        ) / self.sample_rate_hz
-        chirp_rate = self.bandwidth_hz / self.pulse_width_s
-        return np.exp(1j * np.pi * chirp_rate * time**2)
 
     @staticmethod
     def _generate_window(n: int, window_type: str) -> np.ndarray:
@@ -355,74 +408,3 @@ class PulseDopplerProcessor:
         if order == 0:
             return np.ones_like(f_norm)
         raise ValueError("order must be 0, 1, or 2")
-
-
-def validate_pulse_doppler() -> dict:
-    processor = PulseDopplerProcessor(
-        prf_hz=1000.0,
-        n_pulses=64,
-        n_range_bins=512,
-        bandwidth_hz=5e6,
-        pulse_width_s=10e-6,
-        frequency_hz=10e9,
-        window_type="none",
-    )
-    expected_gain = 10.0 * np.log10(processor.tbp)
-
-    # A stationary (DC) slow-time sequence must be nulled by the delay-line canceller.
-    dc_sequence = np.ones((processor.n_pulses, 1), dtype=np.complex128)
-    mti_residual_db = {}
-    for order in (1, 2):
-        residual = np.diff(dc_sequence, n=order, axis=0)
-        residual_power = float(np.mean(np.abs(residual) ** 2))
-        mti_residual_db[order] = (
-            -np.inf if residual_power == 0.0 else 10.0 * np.log10(residual_power)
-        )
-    blind_speed_expected = processor.wavelength_m * processor.prf_hz / 2.0
-
-    target_range = 12_000.0
-    target_velocity = 5.0
-    result = processor.process_cpi(
-        np.array([target_range]),
-        np.array([target_velocity]),
-        np.array([1.0]),
-        noise_power=1e-16,
-        seed=42,
-    )
-    assert result.data_linear is not None  # process_cpi always sets it
-    peak = np.unravel_index(np.argmax(result.data_linear), result.data_linear.shape)
-    range_error = abs(result.range_axis_m[peak[1]] - target_range)
-    velocity_error = abs(result.velocity_axis_mps[peak[0]] - target_velocity)
-    return {
-        "matched_filter_gain": {
-            "expected_db": expected_gain,
-            "computed_db": processor.processing_gain_db,
-            "error_db": abs(processor.processing_gain_db - expected_gain),
-            "pass": abs(processor.processing_gain_db - expected_gain) < 0.1,
-        },
-        "mti_dc_null": {
-            "order_1_residual_db": mti_residual_db[1],
-            "order_2_residual_db": mti_residual_db[2],
-            "pass_order_1": mti_residual_db[1] < -100.0,
-            "pass_order_2": mti_residual_db[2] < -100.0,
-        },
-        "target_localization": {
-            "true_range_m": target_range,
-            "detected_range_m": result.range_axis_m[peak[1]],
-            "range_error_bins": range_error / processor.range_sample_spacing_m,
-            "true_velocity_mps": target_velocity,
-            "detected_velocity_mps": result.velocity_axis_mps[peak[0]],
-            "velocity_error_bins": velocity_error
-            / (processor.wavelength_m * processor.prf_hz / (2 * processor.n_pulses)),
-            "pass": range_error <= processor.range_sample_spacing_m
-            and velocity_error
-            <= processor.wavelength_m * processor.prf_hz / processor.n_pulses,
-        },
-        "blind_speed": {
-            "computed_mps": processor.blind_speeds_mps[0],
-            "expected_mps": blind_speed_expected,
-            "pass": bool(
-                np.isclose(processor.blind_speeds_mps[0], blind_speed_expected, rtol=1e-9)
-            ),
-        },
-    }

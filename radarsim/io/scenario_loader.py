@@ -1,45 +1,36 @@
 """
-Scenario Loader
+Scenario files (YAML or JSON) into a configured ``SimulationEngine``.
 
-Parses RadarSim scenario files (YAML or JSON) into typed configuration objects
-and builds a fully configured ``SimulationEngine``.
+    engine = ScenarioLoader(resolve_scenario("escort_jamming")).create_simulation_engine()
 
-Every key a scenario may contain is listed in ``radarsim.io.scenario_schema``; keys
-outside the schema are reported in ``ScenarioLoader.warnings`` (with a "did you
-mean" hint) instead of being dropped silently. Supported elements:
-
-    - Radar: waveform, receiver, antenna, scan pattern (circular/sector/stare)
-    - Targets: kinematics (CV, CA, coordinated turn), Swerling model, jammers,
-      deployment time
-    - Expendables: chaff clouds and decoys deployed during the run
-    - Environment: atmosphere, rain, sea/land clutter, clutter sectors, terrain
-    - Processing: Pfa, pulse integration, CFAR, MTI, monopulse, frequency agility
+Every key a scenario may contain is listed in ``radarsim.io.scenario_schema``.
+A key outside the schema is reported in ``ScenarioLoader.warnings``, with a
+suggestion when it looks like a typo, and a value a model cannot use raises
+``ValueError`` with the name of the key.
 
 Coordinates are ENU (x East, y North, z Up) in metres; azimuths run clockwise
 from North.
-
-Usage:
-    loader = ScenarioLoader("scenarios/f16_vs_sa6.yaml")
-    engine = loader.create_simulation_engine()
 """
 
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
 import yaml
 
 from radarsim.io.scenario_schema import validate
-from radarsim.physics.constants import BOLTZMANN_CONSTANT
+from radarsim.physics.radar_equation import noise_power_watts
+from radarsim.physics.rcs import ASPECT_PRESETS, AspectProfile
+from radarsim.tracking.tracker import ASSOCIATION_TYPES, FILTER_TYPES
 
 # Jammer ERP used when a scenario enables ECM without specifying power; matches the
 # Target default so loader-built and directly-built targets behave the same.
 DEFAULT_JAMMER_ERP_WATTS = 1000.0
 
 # Chaff cloud defaults: blooming within about a second, dispersing over minutes,
-# falling slowly. Reference: Schleher (1999), Sec. 6.4.
+# falling slowly. Reference: Schleher (1999).
 DEFAULT_CHAFF_BLOOM_TIME_S = 1.0
 DEFAULT_CHAFF_DECAY_TIME_S = 120.0
 DEFAULT_CHAFF_FALL_RATE_MPS = 1.0
@@ -70,11 +61,16 @@ def builtin_scenarios() -> List[Path]:
     )
 
 
+# Built-in scenarios that were renamed, by their old name.
+RENAMED_SCENARIOS = {"f16_vs_sa6": "escort_jamming"}
+
+
 def resolve_scenario(name_or_path: str) -> str:
-    """A path as given, or the built-in scenario with that name (``f16_vs_sa6``)."""
+    """A path as given, or the built-in scenario with that name (``escort_jamming``)."""
     if Path(name_or_path).exists():
         return name_or_path
     stem = Path(name_or_path).stem
+    stem = RENAMED_SCENARIOS.get(stem, stem)
     for path in builtin_scenarios():
         if path.stem == stem:
             return str(path)
@@ -106,6 +102,17 @@ def _propagate(target: "TargetConfig", time_s: float):
     velocity = np.array(target.velocity, dtype=np.float64)
     if time_s <= 0.0:
         return position, velocity
+    if target.waypoints:
+        from radarsim.simulation.objects import route_step
+
+        # A route has no closed form: fly it in steps of 20 ms.
+        waypoints = [np.array(point, dtype=np.float64) for point in target.waypoints]
+        index, steps = 0, max(1, int(np.ceil(time_s / 0.02)))
+        for _ in range(steps):
+            position, velocity, index = route_step(
+                position, velocity, waypoints, index, target.load_factor_g, time_s / steps
+            )
+        return position, velocity
     if target.turn_rate_deg_s != 0.0:
         return _update_kinematics_ct(
             position, velocity, np.radians(target.turn_rate_deg_s), time_s
@@ -116,6 +123,21 @@ def _propagate(target: "TargetConfig", time_s: float):
         )
         return position, velocity
     return _update_kinematics_cv(position, velocity, time_s)
+
+
+def _aspect_profile(value: Any, target_name: str) -> Optional[AspectProfile]:
+    """``rcs_aspect``: a preset name or a list of {aspect_deg, relative_db} points."""
+    if value is None:
+        return None
+    if isinstance(value, str):
+        if value.lower() not in ASPECT_PRESETS:
+            raise ValueError(
+                f"Target '{target_name}': unknown rcs_aspect '{value}' "
+                f"(use one of {sorted(ASPECT_PRESETS)} or a list of points)"
+            )
+        return ASPECT_PRESETS[value.lower()]
+    points = sorted((float(p["aspect_deg"]), float(p["relative_db"])) for p in value)
+    return AspectProfile(tuple(a for a, _ in points), tuple(d for _, d in points))
 
 
 @dataclass
@@ -132,7 +154,7 @@ class RadarConfig:
     pulse_width_s: float
     noise_figure_db: float
     receiver_bandwidth_hz: float
-    system_temperature_k: float
+    antenna_temperature_k: float
     receiver_full_scale_dbm: float
     system_losses_db: float
     polarization_tilt_deg: float
@@ -147,6 +169,15 @@ class RadarConfig:
     sector_az_max_deg: float = 60.0
     scan_speed_deg_s: Optional[float] = None
     stare_azimuth_deg: float = 0.0
+    elevation_pattern: str = "stacked"
+    elevation_boresight_deg: float = 0.0
+    elevation_min_deg: float = -90.0
+    elevation_max_deg: float = 90.0
+    resolve_range_ambiguity: bool = False
+    instrumented_range_m: Optional[float] = None
+    prf_stagger: Tuple[float, ...] = ()
+    azimuth_pattern: str = "gaussian"
+    modulation: str = "lfm"
 
     def __post_init__(self) -> None:
         positive = {
@@ -158,7 +189,7 @@ class RadarConfig:
             "prf_hz": self.prf_hz,
             "pulse_width_s": self.pulse_width_s,
             "receiver_bandwidth_hz": self.receiver_bandwidth_hz,
-            "system_temperature_k": self.system_temperature_k,
+            "antenna_temperature_k": self.antenna_temperature_k,
         }
         invalid = [name for name, value in positive.items() if value <= 0.0]
         if invalid:
@@ -184,9 +215,14 @@ class TargetConfig:
     affiliation: str = "unknown"
     acceleration: np.ndarray = field(default_factory=lambda: np.zeros(3))
     turn_rate_deg_s: float = 0.0
+    waypoints: Tuple[Tuple[float, float, float], ...] = ()
+    load_factor_g: float = 3.0
     deploy_time_s: float = 0.0
     rcs_bloom_time_s: float = 0.0
     rcs_decay_time_s: float = 0.0
+    rcs_aspect: Optional[AspectProfile] = None
+    rcs_table: Optional[Tuple[Tuple[float, float], ...]] = None
+    sphere_radius_m: Optional[float] = None
     has_ecm: bool = False
     ecm_type: str = "noise_barrage"
     ecm_power_watts: float = DEFAULT_JAMMER_ERP_WATTS
@@ -207,6 +243,12 @@ class TargetConfig:
             raise ValueError(f"Target '{self.name}': rcs_m2 must be positive")
         if self.deploy_time_s < 0.0:
             raise ValueError(f"Target '{self.name}': deploy_time_s cannot be negative")
+        if self.load_factor_g <= 1.0:
+            raise ValueError(f"Target '{self.name}': load_factor_g must exceed 1")
+        if self.waypoints and (self.turn_rate_deg_s != 0.0 or np.any(self.acceleration != 0.0)):
+            raise ValueError(
+                f"Target '{self.name}': waypoints cannot be combined with turn_rate_deg_s or acceleration"
+            )
 
 
 @dataclass
@@ -253,6 +295,8 @@ class EnvironmentConfig:
     ground_relative_permittivity_loss: float = 0.8
     ground_rms_height_m: float = 0.01
     clutter_velocity_spread_mps: Optional[float] = None
+    clutter_weibull_shape: float = 2.0
+    clutter_k_shape: Optional[float] = None
     clutter_sectors: List[ClutterSectorConfig] = field(default_factory=list)
     terrain: Optional[TerrainConfigSpec] = None
 
@@ -296,12 +340,24 @@ class ScenarioConfig:
     cfar_guard_cells: int = 2
     cfar_reference_cells: int = 16
     mti_enabled: bool = False
-    mti_threshold_mps: float = 15.0
+    mti_order: int = 1
+    multipath_enabled: bool = False
+    multipath_rms_height_m: Optional[float] = None
+    false_alarms_enabled: bool = True
+    clutter_alarms_enabled: bool = False
+    earth_curvature: bool = True
+    integration_mode: str = "noncoherent"
+    binary_m: Optional[int] = None
     monopulse_enabled: bool = False
     frequency_agility_enabled: bool = False
     tracker_process_noise_mps2: float = 10.0
     tracker_confirm_hits: int = 3
     tracker_max_misses: int = 3
+    extra_radars: List[RadarConfig] = field(default_factory=list)
+    link_delay_ms: float = 100.0
+    tracker_filter: str = "kalman"
+    tracker_association: str = "gnn"
+    tracker_confirm_window: Optional[int] = None
 
     def __post_init__(self) -> None:
         if self.duration_s <= 0.0 or self.update_rate_hz <= 0.0:
@@ -312,6 +368,14 @@ class ScenarioConfig:
             raise ValueError("pulses_integrated must be at least 1")
         if self.cfar_type is not None and self.cfar_type not in CFAR_TYPES:
             raise ValueError(f"simulation.cfar.type must be one of {CFAR_TYPES}")
+        if self.mti_order not in (1, 2, 3):
+            raise ValueError("simulation.mti.order must be 1, 2 or 3")
+        if self.integration_mode not in ("noncoherent", "binary"):
+            raise ValueError("simulation.integration.mode must be 'noncoherent' or 'binary'")
+        if self.binary_m is not None and self.binary_m < 1:
+            raise ValueError("simulation.integration.m must be at least 1")
+        if self.multipath_rms_height_m is not None and self.multipath_rms_height_m < 0.0:
+            raise ValueError("simulation.multipath.rms_height_m cannot be negative")
 
 
 # Backwards-compatible name (the headless runner has its own SimulationConfig).
@@ -332,6 +396,7 @@ class ScenarioLoader:
         self.data: Dict[str, Any] = {}
         self.warnings: List[str] = []
         self._config: Optional[ScenarioConfig] = None
+        self._terrain: Any = None
 
         if filepath:
             self.load(filepath)
@@ -383,18 +448,26 @@ class ScenarioLoader:
         sim = self._section("simulation")
         cfar = sim.get("cfar") or {}
         mti = sim.get("mti") or {}
+        multipath = sim.get("multipath") or {}
+        integration = sim.get("integration") or {}
         tracker = sim.get("tracker") or {}
         primaries = self._parse_targets()
         targets = primaries + self._parse_expendables(primaries)
 
         seed = sim.get("seed", scenario.get("seed"))
+        radars = self._parse_radars()
+        link_delay_ms = float(self._section("network").get("link_delay_ms", 100.0))
+        if link_delay_ms < 0.0:
+            raise ValueError("network.link_delay_ms cannot be negative")
         cfar_type = cfar.get("type")
         return ScenarioConfig(
             name=scenario.get("name", "Unnamed Scenario"),
             description=scenario.get("description", ""),
             duration_s=float(scenario.get("duration_seconds", 180)),
             update_rate_hz=float(scenario.get("update_rate_hz", 30)),
-            radar=self._parse_radar(),
+            radar=radars[0],
+            extra_radars=radars[1:],
+            link_delay_ms=link_delay_ms,
             targets=targets,
             environment=self._parse_environment(),
             enable_atmospheric_loss=bool(sim.get("enable_atmospheric_loss", True)),
@@ -409,7 +482,18 @@ class ScenarioLoader:
             cfar_guard_cells=int(cfar.get("guard_cells", 2)),
             cfar_reference_cells=int(cfar.get("reference_cells", 16)),
             mti_enabled=bool(mti.get("enabled", False)),
-            mti_threshold_mps=float(mti.get("threshold_mps", 15.0)),
+            mti_order=int(mti.get("order", 1)),
+            multipath_enabled=bool(multipath.get("enabled", False)),
+            multipath_rms_height_m=(
+                float(multipath["rms_height_m"])
+                if multipath.get("rms_height_m") is not None
+                else None
+            ),
+            false_alarms_enabled=bool(sim.get("false_alarms", True)),
+            clutter_alarms_enabled=bool(sim.get("clutter_alarms", False)),
+            earth_curvature=bool(sim.get("earth_curvature", True)),
+            integration_mode=str(integration.get("mode", "noncoherent")).lower(),
+            binary_m=int(integration["m"]) if integration.get("m") is not None else None,
             monopulse_enabled=bool((sim.get("monopulse") or {}).get("enabled", False)),
             frequency_agility_enabled=bool(
                 (sim.get("eccm") or {}).get("frequency_agility", False)
@@ -417,24 +501,52 @@ class ScenarioLoader:
             tracker_process_noise_mps2=float(tracker.get("process_noise_mps2", 10.0)),
             tracker_confirm_hits=int(tracker.get("confirm_hits", 3)),
             tracker_max_misses=int(tracker.get("max_misses", 3)),
+            tracker_filter=str(tracker.get("filter", "kalman")).lower(),
+            tracker_association=str(tracker.get("association", "gnn")).lower(),
+            tracker_confirm_window=(
+                int(tracker["confirm_window"])
+                if tracker.get("confirm_window") is not None
+                else None
+            ),
         )
 
-    def _parse_radar(self) -> RadarConfig:
-        radar = self._section("radar")
+    def _parse_radars(self) -> List[RadarConfig]:
+        """The radar of the scenario, or every radar of its ``radars`` list."""
+        listed = self.data.get("radars")
+        if not listed:
+            return [self._parse_radar(self._section("radar"))]
+        if self.data.get("radar"):
+            raise ValueError("a scenario has either 'radar' or 'radars', not both")
+        radars = []
+        for index, mapping in enumerate(listed):
+            if not isinstance(mapping, dict):
+                raise ValueError(f"'radars[{index}]' must be a mapping")
+            named = dict(mapping)
+            named.setdefault("name", f"Radar {index + 1}")
+            radars.append(self._parse_radar(named))
+        names = [radar.name for radar in radars]
+        if len(set(names)) != len(names):
+            raise ValueError("every radar of 'radars' needs its own name")
+        return radars
+
+    def _parse_radar(self, radar: Dict[str, Any]) -> RadarConfig:
         antenna = radar.get("antenna") or {}
         receiver = radar.get("receiver") or {}
         pulse_width_s = float(radar.get("pulse_width_s", 1e-6))
         bandwidth_hz = float(receiver.get("bandwidth_hz", 1.0 / pulse_width_s))
-        temperature_k = float(receiver.get("system_temperature_k", 290.0))
+        # "system_temperature_k" is the pre-5.0 name of the same quantity.
+        temperature_k = float(
+            receiver.get("antenna_temperature_k", receiver.get("system_temperature_k", 290.0))
+        )
         noise_figure_db = float(receiver.get("noise_figure_db", 4.0))
 
         if "full_scale_dbm" in receiver:
             full_scale_dbm = float(receiver["full_scale_dbm"])
         elif "dynamic_range_db" in receiver:
-            # Full scale = thermal noise floor k*T*B*F plus the dynamic range.
+            # Full scale = thermal noise floor k*Ts*B plus the dynamic range.
             noise_dbm = 10.0 * np.log10(
-                BOLTZMANN_CONSTANT * temperature_k * bandwidth_hz * 1e3
-            ) + noise_figure_db
+                noise_power_watts(temperature_k, bandwidth_hz, noise_figure_db) * 1e3
+            )
             full_scale_dbm = noise_dbm + float(receiver["dynamic_range_db"])
         else:
             full_scale_dbm = -20.0
@@ -459,7 +571,7 @@ class ScenarioLoader:
             pulse_width_s=pulse_width_s,
             noise_figure_db=noise_figure_db,
             receiver_bandwidth_hz=bandwidth_hz,
-            system_temperature_k=temperature_k,
+            antenna_temperature_k=temperature_k,
             receiver_full_scale_dbm=full_scale_dbm,
             system_losses_db=float(radar.get("system_losses_db", 4.0)),
             polarization_tilt_deg=float(antenna.get("polarization_tilt_deg", 0.0)),
@@ -477,6 +589,19 @@ class ScenarioLoader:
             sector_az_max_deg=float(antenna.get("sector_az_max_deg", 60.0)),
             scan_speed_deg_s=float(scan_speed) if scan_speed is not None else None,
             stare_azimuth_deg=float(antenna.get("stare_azimuth_deg", 0.0)),
+            elevation_pattern=str(antenna.get("elevation_pattern", "stacked")).lower(),
+            elevation_boresight_deg=float(antenna.get("elevation_boresight_deg", 0.0)),
+            elevation_min_deg=float(antenna.get("elevation_min_deg", -90.0)),
+            elevation_max_deg=float(antenna.get("elevation_max_deg", 90.0)),
+            resolve_range_ambiguity=bool(radar.get("resolve_range_ambiguity", False)),
+            instrumented_range_m=(
+                float(radar["instrumented_range_km"]) * 1000.0
+                if radar.get("instrumented_range_km") is not None
+                else None
+            ),
+            prf_stagger=tuple(float(v) for v in (radar.get("prf_stagger") or ())),
+            azimuth_pattern=str(antenna.get("pattern", "gaussian")).lower(),
+            modulation=str(radar.get("modulation", "lfm")).lower(),
         )
 
     def _parse_targets(self) -> List[TargetConfig]:
@@ -496,6 +621,18 @@ class ScenarioLoader:
                     target_type=t.get("type", "aircraft"),
                     affiliation=str(t.get("affiliation", "unknown")).lower(),
                     rcs_m2=float(t.get("rcs_m2", 1.0)),
+                    rcs_aspect=_aspect_profile(t.get("rcs_aspect"), name),
+                    rcs_table=(
+                        tuple(
+                            (float(row["frequency_hz"]), float(row["rcs_m2"]))
+                            for row in t["rcs_table"]
+                        )
+                        if t.get("rcs_table")
+                        else None
+                    ),
+                    sphere_radius_m=(
+                        float(t["sphere_radius_m"]) if t.get("sphere_radius_m") is not None else None
+                    ),
                     swerling_model=int(t.get("swerling_model", 1)),
                     position=_position(t.get("initial_position")),
                     velocity=_velocity(t.get("velocity")),
@@ -503,6 +640,11 @@ class ScenarioLoader:
                         t.get("acceleration"), ("ax_mps2", "ay_mps2", "az_mps2")
                     ),
                     turn_rate_deg_s=float(t.get("turn_rate_deg_s", 0.0)),
+                    waypoints=tuple(
+                        (float(p[0]), float(p[1]), float(p[2]))
+                        for p in (_position(point) for point in (t.get("waypoints") or ()))
+                    ),
+                    load_factor_g=float(t.get("load_factor_g", 3.0)),
                     deploy_time_s=float(t.get("deploy_time_s", 0.0)),
                     has_ecm=bool(t.get("has_ecm", False)),
                     ecm_type=ECM_TYPE_ALIASES[ecm_type],
@@ -650,6 +792,10 @@ class ScenarioLoader:
             ),
             ground_rms_height_m=float(ground.get("rms_height_m", 0.01)),
             clutter_velocity_spread_mps=float(spread) if spread is not None else None,
+            clutter_weibull_shape=float(clutter.get("weibull_shape", 2.0)),
+            clutter_k_shape=(
+                float(clutter["k_shape"]) if clutter.get("k_shape") is not None else None
+            ),
             clutter_sectors=sectors,
             terrain=terrain,
         )
@@ -674,7 +820,17 @@ class ScenarioLoader:
         """
         if not self._config:
             raise ValueError("No scenario loaded. Call load() first.")
+        engine = self._create_engine(self._config.radar, peer=False)
+        for radar_config in self._config.extra_radars:
+            engine.add_peer(self._create_engine(radar_config, peer=True), self._config.link_delay_ms)
+        return engine
 
+    def _create_engine(self, rc: RadarConfig, peer: bool):
+        """
+        One engine for the radar ``rc``. A peer gets no targets of its own: it
+        takes them, and the terrain, from the engine it joins.
+        """
+        assert self._config is not None
         from radarsim.physics.rcs import SwerlingModel
         from radarsim.physics.terrain import (
             TerrainConfig,
@@ -693,8 +849,8 @@ class ScenarioLoader:
 
         cfg = self._config
         env = cfg.environment
-        terrain = None
-        if env.terrain is not None:
+        terrain = self._terrain if peer else None
+        if env.terrain is not None and not peer:
             spec = env.terrain
             if spec.preset == "flat":
                 terrain = create_flat_terrain()
@@ -715,7 +871,7 @@ class ScenarioLoader:
                     )
                 )
 
-        rc = cfg.radar
+        self._terrain = terrain
         radar_position = np.array(rc.position, dtype=np.float64)
         if rc.height_above_terrain_m is not None:
             # Heights are above mean sea level; mount the antenna on the terrain.
@@ -735,7 +891,7 @@ class ScenarioLoader:
             pulse_width_s=rc.pulse_width_s,
             receiver_bandwidth_hz=rc.receiver_bandwidth_hz,
             noise_figure_db=rc.noise_figure_db,
-            system_temperature_k=rc.system_temperature_k,
+            antenna_temperature_k=rc.antenna_temperature_k,
             system_losses_db=rc.system_losses_db,
             polarization_tilt_deg=rc.polarization_tilt_deg,
             sidelobe_level_db=rc.sidelobe_db,
@@ -744,11 +900,22 @@ class ScenarioLoader:
             sector_az_max_deg=rc.sector_az_max_deg,
             scan_speed_deg_s=rc.scan_speed_deg_s,
             stare_azimuth_deg=rc.stare_azimuth_deg,
+            elevation_pattern=rc.elevation_pattern,
+            elevation_boresight_deg=rc.elevation_boresight_deg,
+            elevation_min_deg=rc.elevation_min_deg,
+            elevation_max_deg=rc.elevation_max_deg,
+            resolve_range_ambiguity=rc.resolve_range_ambiguity,
+            instrumented_range_m=rc.instrumented_range_m,
+            prf_stagger=rc.prf_stagger,
+            azimuth_pattern=rc.azimuth_pattern,
+            modulation=rc.modulation,
         )
 
         targets = []
         for idx, tc in enumerate(cfg.targets):
-            if tc.turn_rate_deg_s != 0.0:
+            if tc.waypoints:
+                motion = MotionModel.ROUTE
+            elif tc.turn_rate_deg_s != 0.0:
                 motion = MotionModel.COORDINATED_TURN
             elif np.any(tc.acceleration != 0.0):
                 motion = MotionModel.CONSTANT_ACCELERATION
@@ -764,11 +931,16 @@ class ScenarioLoader:
                     velocity=tc.velocity,
                     acceleration=tc.acceleration,
                     rcs_m2=tc.rcs_m2,
+                    rcs_aspect=tc.rcs_aspect,
+                    rcs_table=tc.rcs_table,
+                    sphere_radius_m=tc.sphere_radius_m,
                     target_type=tc.target_type,
                     affiliation=tc.affiliation,
                     swerling_model=SwerlingModel(tc.swerling_model),
                     motion_model=motion,
                     turn_rate_rad_s=np.radians(tc.turn_rate_deg_s),
+                    waypoints=tc.waypoints,
+                    load_factor_g=tc.load_factor_g,
                     active_from_s=tc.deploy_time_s,
                     rcs_bloom_time_s=tc.rcs_bloom_time_s,
                     rcs_decay_time_s=tc.rcs_decay_time_s,
@@ -789,7 +961,7 @@ class ScenarioLoader:
 
         engine = SimulationEngine(
             radar=radar,
-            targets=targets,
+            targets=[] if peer else targets,
             dt=1.0 / cfg.update_rate_hz,
             enable_atmospheric=cfg.enable_atmospheric_loss,
             range_noise_std_m=cfg.range_noise_std_m,
@@ -832,16 +1004,43 @@ class ScenarioLoader:
                 if cfg.cfar_type
                 else None
             ),
+            earth_curvature=cfg.earth_curvature,
         )
         engine.mti_enabled = cfg.mti_enabled
-        engine.mti_threshold_mps = cfg.mti_threshold_mps
+        engine.mti_order = cfg.mti_order
+        engine.multipath_enabled = cfg.multipath_enabled
+        engine.multipath_rms_height_m = cfg.multipath_rms_height_m
+        engine.false_alarms_enabled = cfg.false_alarms_enabled
+        engine.clutter_alarms_enabled = cfg.clutter_alarms_enabled
+        if env.clutter_weibull_shape <= 0.0 or (
+            env.clutter_k_shape is not None and env.clutter_k_shape <= 0.0
+        ):
+            raise ValueError("environment.clutter weibull_shape and k_shape must be positive")
+        engine.clutter_weibull_shape = env.clutter_weibull_shape
+        engine.clutter_k_shape = env.clutter_k_shape
+        engine.integration_mode = cfg.integration_mode
+        engine.binary_m = cfg.binary_m
         engine.monopulse_enabled = cfg.monopulse_enabled
         engine.frequency_agility_enabled = cfg.frequency_agility_enabled
         if engine.track_manager is not None:
             engine.track_manager.kf.process_noise = cfg.tracker_process_noise_mps2
             engine.track_manager.confirm_hits = cfg.tracker_confirm_hits
             engine.track_manager.max_misses = cfg.tracker_max_misses
-        if any(t.has_ecm for t in cfg.targets):
+            if cfg.tracker_filter not in FILTER_TYPES:
+                raise ValueError(f"simulation.tracker.filter must be one of {FILTER_TYPES}")
+            if cfg.tracker_association not in ASSOCIATION_TYPES:
+                raise ValueError(
+                    f"simulation.tracker.association must be one of {ASSOCIATION_TYPES}"
+                )
+            window = cfg.tracker_confirm_window
+            if window is not None and window < cfg.tracker_confirm_hits:
+                raise ValueError(
+                    "simulation.tracker.confirm_window cannot be smaller than confirm_hits"
+                )
+            engine.track_manager.filter_type = cfg.tracker_filter
+            engine.track_manager.association = cfg.tracker_association
+            engine.track_manager.confirm_window = window
+        if not peer and any(t.has_ecm for t in cfg.targets):
             # Scenario jammers radiate from the start, each with its own technique.
             engine.set_ecm_mode(True)
         return engine

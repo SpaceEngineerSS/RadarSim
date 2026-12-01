@@ -6,9 +6,52 @@
 # One-folder build: it starts faster than a one-file build, which has to
 # unpack itself to a temporary folder on every launch.
 
+import re
 import sys
+from pathlib import Path
 
 from PyInstaller.utils.hooks import collect_data_files, collect_submodules
+
+# The version of the package, read from pyproject.toml so that the executable
+# and the application bundle say the same as `radarsim --version`.
+VERSION = re.search(
+    r'^version = "([^"]+)"', Path("pyproject.toml").read_text(encoding="utf-8"), re.M
+).group(1)
+
+version_resource = None
+if sys.platform == "win32":
+    from PyInstaller.utils.win32.versioninfo import (
+        FixedFileInfo,
+        StringFileInfo,
+        StringStruct,
+        StringTable,
+        VarFileInfo,
+        VarStruct,
+        VSVersionInfo,
+    )
+
+    numbers = tuple(int(part) for part in VERSION.split(".")[:3]) + (0,)
+    version_resource = VSVersionInfo(
+        ffi=FixedFileInfo(filevers=numbers, prodvers=numbers),
+        kids=[
+            StringFileInfo(
+                [
+                    StringTable(
+                        "040904B0",
+                        [
+                            StringStruct("ProductName", "RadarSim"),
+                            StringStruct("FileDescription", "RadarSim radar simulator"),
+                            StringStruct("FileVersion", VERSION),
+                            StringStruct("ProductVersion", VERSION),
+                            StringStruct("OriginalFilename", "RadarSim.exe"),
+                            StringStruct("LegalCopyright", "MIT licence"),
+                        ],
+                    )
+                ]
+            ),
+            VarFileInfo([VarStruct("Translation", [1033, 1200])]),
+        ],
+    )
 
 datas = collect_data_files("radarsim")  # scenarios, fonts, icons, translations
 
@@ -46,6 +89,7 @@ exe = EXE(
     name="RadarSim",
     console=False,
     icon="radarsim/ui/assets/radarsim.ico",
+    version=version_resource,
 )
 
 coll = COLLECT(exe, a.binaries, a.datas, name="RadarSim")
@@ -56,4 +100,10 @@ if sys.platform == "darwin":
         name="RadarSim.app",
         icon="radarsim/ui/assets/radarsim.png",
         bundle_identifier="io.github.spaceengineerss.radarsim",
+        version=VERSION,
+        info_plist={
+            "CFBundleShortVersionString": VERSION,
+            "CFBundleVersion": VERSION,
+            "NSHighResolutionCapable": True,
+        },
     )

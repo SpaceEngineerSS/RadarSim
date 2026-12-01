@@ -19,21 +19,62 @@ References:
 import numpy as np
 import pytest
 
-from radarsim.simulation.engine import (
-    SimulationEngine,
-    validate_detection_logic,
-    validate_linear_motion,
-)
+from radarsim.simulation.engine import SimulationEngine
 from radarsim.simulation.objects import (
     KinematicState,
     MotionModel,
     Radar,
+    SwerlingModel,
     Target,
 )
 
-# =============================================================================
-# TEST 1: Linear Motion (Constant Velocity)
-# =============================================================================
+
+def _travel(velocity_mps, duration_s, dt=0.01):
+    target = Target(
+        target_id=1,
+        position=np.zeros(3),
+        velocity=np.array([velocity_mps, 0.0, 0.0]),
+        motion_model=MotionModel.CONSTANT_VELOCITY,
+    )
+    for _ in range(int(round(duration_s / dt))):
+        target.update(dt)
+    return target.position
+
+
+def _near_and_far_snr(close_range_km=10.0, far_range_km=500.0):
+    """SNR of a 10 m2 target close in and a 1 m2 target far out, and the threshold."""
+    radar = Radar(
+        radar_id="test_radar",
+        position=np.zeros(3),
+        frequency_hz=10e9,
+        power_watts=100e3,
+        antenna_gain_db=30.0,
+    )
+    targets = [
+        Target(
+            target_id=1,
+            position=np.array([close_range_km * 1000, 0.0, 0.0]),
+            rcs_m2=10.0,
+            swerling_model=SwerlingModel.SWERLING_0,
+        ),
+        Target(
+            target_id=2,
+            position=np.array([far_range_km * 1000, 0.0, 0.0]),
+            rcs_m2=1.0,
+            swerling_model=SwerlingModel.SWERLING_0,
+        ),
+    ]
+    engine = SimulationEngine(
+        radar=radar,
+        targets=targets,
+        dt=0.1,
+        detection_threshold_db=13.0,
+        earth_curvature=False,  # antenna and targets on the z = 0 plane
+    )
+    snr = {r.target_id: r.snr_db for r in engine.step()}
+    return snr[1], snr[2], engine.detection_threshold_db
+
+# Constant velocity
 
 
 class TestLinearMotion:
@@ -45,18 +86,11 @@ class TestLinearMotion:
 
     def test_linear_motion_100mps(self):
         """Target at v=100 m/s should be at x=1000 m after 10 s"""
-        result = validate_linear_motion(velocity_mps=100.0, duration_s=10.0, dt=0.01)
-
-        assert result["validation"]["is_valid"], (
-            f"Linear motion failed: expected x={result['computed_values']['expected_x']:.2f}, "
-            f"got x={result['computed_values']['actual_x']:.2f}"
-        )
+        np.testing.assert_allclose(_travel(100.0, 10.0), [1000.0, 0.0, 0.0], atol=1e-6)
 
     def test_linear_motion_300mps(self):
         """Target at v=300 m/s (aircraft speed) should be at x=3000 m after 10 s"""
-        result = validate_linear_motion(velocity_mps=300.0, duration_s=10.0, dt=0.01)
-
-        assert result["validation"]["is_valid"]
+        np.testing.assert_allclose(_travel(300.0, 10.0), [3000.0, 0.0, 0.0], atol=1e-6)
 
     def test_target_update_cv(self):
         """Direct test of Target.update() for CV model"""
@@ -74,9 +108,7 @@ class TestLinearMotion:
         assert target.position[0] == pytest.approx(100.0, abs=0.1)
 
 
-# =============================================================================
-# TEST 2: Constant Acceleration Motion
-# =============================================================================
+# Constant acceleration
 
 
 class TestConstantAcceleration:
@@ -130,9 +162,7 @@ class TestConstantAcceleration:
         assert actual_velocity == pytest.approx(expected_velocity, abs=0.5)
 
 
-# =============================================================================
-# TEST 3: Detection at Close Range
-# =============================================================================
+# Detection at close range
 
 
 class TestDetectionLogic:
@@ -144,31 +174,40 @@ class TestDetectionLogic:
 
     def test_detection_close_range(self):
         """Target at 10 km with 10 m² RCS should be detected"""
-        result = validate_detection_logic(close_range_km=10.0, far_range_km=500.0)
-
-        # Close target should have high SNR
-        assert result["computed_values"]["close_above_threshold"], (
-            f"Close target should be detected. SNR={result['computed_values']['close_snr_db']:.2f} dB"
-        )
+        close_snr, _, threshold = _near_and_far_snr()
+        assert close_snr > threshold
 
     def test_no_detection_far_range(self):
         """Target at 500 km with 1 m² RCS should not be detected"""
-        result = validate_detection_logic(close_range_km=10.0, far_range_km=500.0)
+        _, far_snr, threshold = _near_and_far_snr()
+        assert far_snr < threshold
 
-        # Far target should have low SNR
-        assert result["computed_values"]["far_below_threshold"], (
-            f"Far target should NOT be detected. SNR={result['computed_values']['far_snr_db']:.2f} dB"
-        )
+    def test_snr_falls_as_the_fourth_power_of_range(self):
+        """Same cross-section at twice the range: 40 log10(2) = 12.04 dB less."""
 
-    def test_validation_passes(self):
-        """Both detection conditions should be satisfied"""
-        result = validate_detection_logic()
-        assert result["validation"]["is_valid"]
+        def snr(range_km):
+            radar = Radar(
+                radar_id="r",
+                position=np.zeros(3),
+                frequency_hz=3e9,
+                power_watts=100e3,
+                antenna_gain_db=30.0,
+            )
+            target = Target(
+                target_id=1,
+                position=np.array([0.0, range_km * 1000, 0.0]),
+                rcs_m2=5.0,
+                swerling_model=SwerlingModel.SWERLING_0,
+            )
+            engine = SimulationEngine(
+                radar=radar, targets=[target], dt=0.1, earth_curvature=False, enable_atmospheric=False
+            )
+            return engine.step()[0].snr_db
+
+        assert snr(20.0) - snr(40.0) == pytest.approx(40 * np.log10(2), abs=0.05)
 
 
-# =============================================================================
-# TEST 4: Radar Geometry Calculation
-# =============================================================================
+# Radar geometry
 
 
 class TestRadarGeometry:
@@ -216,9 +255,7 @@ class TestRadarGeometry:
         assert geom["radial_velocity_mps"] == pytest.approx(-100.0, abs=1.0)
 
 
-# =============================================================================
-# TEST 5: Simulation Engine Integration
-# =============================================================================
+# The engine as a whole
 
 
 class TestSimulationEngine:
@@ -270,9 +307,7 @@ class TestSimulationEngine:
         assert actual_change == pytest.approx(expected_change, abs=10.0)
 
 
-# =============================================================================
-# TEST 6: Kinematic State
-# =============================================================================
+# Kinematic state
 
 
 class TestKinematicState:
@@ -310,10 +345,6 @@ class TestKinematicState:
         assert len(state.position) == 3
         assert state.position[2] == 0.0
 
-
-# =============================================================================
-# MAIN EXECUTION
-# =============================================================================
 
 if __name__ == "__main__":
     pytest.main([__file__, "-v", "--tb=short"])

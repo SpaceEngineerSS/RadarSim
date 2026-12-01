@@ -104,7 +104,7 @@ def test_cfar_loss_ordering_and_large_window_limit():
 
     losses = {kind: cfar_loss_db(kind, 16, 1e-6) for kind in ("CA", "GO", "SO", "OS")}
     assert losses["SO"] > losses["OS"] > losses["GO"] > losses["CA"] > 0.0
-    # CA-CFAR, single pulse Swerling 1 (Richards 2005, Fig. 16-12): about 2 dB for N = 16
+    # CA-CFAR, single pulse Swerling 1 (Richards 2005): about 2 dB for N = 16
     assert losses["CA"] == pytest.approx(2.0, abs=0.05)
     # The loss vanishes as the reference window grows
     assert cfar_loss_db("CA", 512, 1e-6) < 0.1
@@ -121,3 +121,52 @@ def test_cfar_threshold_matches_simulated_ca_false_alarm_rate():
     noise = rng.exponential(1.0, (400_000, n_ref + 1))
     measured = np.mean(noise[:, 0] > threshold * noise[:, 1:].sum(axis=1))
     assert measured == pytest.approx(pfa, rel=0.1)
+
+
+# ----------------------------------------------------- CFAR after integration
+
+
+def test_ca_cfar_multiplier_and_loss_reduce_to_the_single_pulse_closed_forms():
+    from radarsim.physics.metrics import ca_cfar_loss_db, ca_cfar_multiplier, cfar_loss_db
+
+    for cells, pfa in ((8, 1e-4), (16, 1e-6), (32, 1e-8)):
+        # alpha = M (Pfa^(-1/M) - 1): Richards 2005.
+        assert ca_cfar_multiplier(cells, pfa) == pytest.approx(
+            cells * (pfa ** (-1.0 / cells) - 1.0), rel=1e-5
+        )
+        assert ca_cfar_loss_db(cells, pfa) == pytest.approx(cfar_loss_db("CA", cells, pfa), abs=2e-3)
+
+
+def test_ca_cfar_after_integration_matches_a_monte_carlo_of_the_detector():
+    from radarsim.physics.metrics import ca_cfar_multiplier, ca_cfar_pd
+
+    cells, pulses, pfa, trials = 8, 4, 1e-3, 400_000
+    alpha = ca_cfar_multiplier(cells, pfa, pulses)
+    rng = np.random.default_rng(21)
+    reference = rng.gamma(pulses, 1.0, (trials, cells)).mean(axis=1)
+    noise_only = rng.gamma(pulses, 1.0, trials)
+    assert np.mean(noise_only > alpha * reference) == pytest.approx(pfa, rel=0.15)
+
+    snr_db = 6.0
+    amplitude = np.sqrt(10 ** (snr_db / 10))
+    noise = (rng.standard_normal((trials, pulses)) + 1j * rng.standard_normal((trials, pulses))) / np.sqrt(2)
+    cell = (np.abs(amplitude + noise) ** 2).sum(axis=1)  # Swerling 0
+    measured = np.mean(cell > alpha * reference)
+    assert ca_cfar_pd(snr_db, cells, pfa, 0, pulses) == pytest.approx(measured, abs=0.004)
+
+
+def test_cfar_loss_shrinks_with_integration_and_ignores_the_fluctuation_model():
+    from radarsim.physics.metrics import ca_cfar_loss_db, cfar_loss_for_dwell_db
+
+    single = ca_cfar_loss_db(16, 1e-6, 1, 1)
+    four = ca_cfar_loss_db(16, 1e-6, 1, 4)
+    sixteen = ca_cfar_loss_db(16, 1e-6, 1, 16)
+    assert single == pytest.approx(2.0, abs=0.01)
+    assert single > 2.5 * four > 2.5 * sixteen
+    for case in (0, 2, 4):
+        assert ca_cfar_loss_db(16, 1e-6, case, 4) == pytest.approx(four, abs=0.01)
+    assert ca_cfar_loss_db(16, 1e-6, 1, 4, pd=0.9) == pytest.approx(four, abs=0.01)
+    # GO and OS keep their extra loss over CA.
+    assert cfar_loss_for_dwell_db("GO", 16, 1e-6, n_pulses=4) > four
+    assert cfar_loss_for_dwell_db("OS", 16, 1e-6, n_pulses=4) > four
+    assert cfar_loss_for_dwell_db("CA", 16, 1e-6, n_pulses=4) == four

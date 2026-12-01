@@ -3,3 +3,5 @@ include README.md
 include CHANGELOG.md
 include CITATION.cff
 recursive-include examples *.py
+recursive-include tools *.py
+recursive-include benchmarks *.py

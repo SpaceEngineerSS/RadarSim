@@ -1,43 +1,77 @@
 # Contributing
 
-Contributions should keep scientific claims, code, tests, and documentation synchronized.
+Thank you for looking. Reports that a model disagrees with a book, a paper or a
+measurement are the most useful thing you can send; they do not need code.
 
-## Development setup
+## Setting up
 
 ```bash
 git clone https://github.com/SpaceEngineerSS/RadarSim.git
 cd RadarSim
 python -m venv .venv
-python -m pip install -e ".[gui,dev,docs]"
+.venv/bin/pip install -e ".[gui,dev,docs]"      # .venv\Scripts\pip on Windows
 ```
 
-Use a topic branch in your fork and open a pull request against `main`. Describe the physical or software requirement, the chosen method, its limitations, and the verification evidence.
+Work on a branch of your fork and open a pull request against `main`.
 
-## Required checks
+## Before a pull request
 
 ```bash
-python -m ruff check .
-python -m pytest -q
-python -m mypy radarsim --exclude radarsim/ui/
-python -m bandit -r radarsim -ll
+ruff check .
+mypy radarsim
+pytest
 python tools/i18n_check.py tr
 mkdocs build --strict
 ```
 
-For UI changes, run the desktop application, keep the offscreen smoke tests passing and regenerate the screenshots with `python tools/capture_screenshots.py` if the change is visible. New interface strings go through `tr()` and need a Turkish entry.
+On a machine without a display, set `QT_QPA_PLATFORM=offscreen` for the tests.
+The whole suite takes several minutes; `pytest -m "not slow"` and
+`pytest tests/test_<area>.py` are enough while you work.
 
-## Scientific changes
+## Changing a model
 
-A model change must include a primary publication or standard, SI units, sign conventions, a validity domain, failure behaviour outside that domain, and tests from an analytic identity or published numerical case. Monte Carlo validation needs a fixed seed, trial count, tolerance rationale, and a test that would catch an incorrect distribution or scale.
+A change to the physics, the signal processing or the tracker comes with
 
-Do not present example platform names or open-source parameter guesses as measured equipment performance. Do not silently substitute one algorithm for another. If an advertised method is unavailable, return a clear `NotImplementedError` and document it.
+- its source: author, title, year. Please do not quote equation or page numbers
+  unless you have the source open in front of you;
+- units and sign conventions as in `docs/conventions.md`;
+- the range in which the model holds, and what the code does outside it. The
+  rule here is not to extrapolate: refuse the setting, or leave the model out
+  of the look and say so in the event log;
+- a test against something that does not share the implementation: a closed
+  form, a published number, a hand calculation, or a Monte Carlo run with a
+  fixed seed and a tolerance that follows from the number of trials;
+- the corresponding section of the model page under `docs/models/`, including
+  the limits.
 
-## Code style
+If the change alters the results of existing scenarios, say so in the pull
+request and in `CHANGELOG.md`, and update the numbers in `docs/scenarios.md`.
+The tests in `tests/test_docs.py` and `tests/test_scenarios.py` will tell you
+which.
 
-Use type hints on public functions, focused modules, and docstrings where units or non-obvious contracts matter. Prefer stable linear algebra and explicit validation. Comments should explain a scientific choice, invariant, or unusual constraint; they should not narrate ordinary syntax. Keep UI formulas delegated to the scientific core: `physics`, `signal`, `tracking`, `simulation` and `io` never import Qt.
+## Changing the interface
 
-## Compatibility
+Run the application and try what you changed. Keep the offscreen tests passing.
+New strings go through `tr()` and need an entry in
+`radarsim/ui/assets/i18n/tr.json`. If the change is visible, regenerate the
+screenshots with `python tools/capture_screenshots.py`.
 
-Scenario and recording changes need round-trip tests. Breaking public APIs or file formats require a major-version note. New dependencies must be justified and added to `pyproject.toml`.
+The packages `physics`, `signal`, `tracking`, `simulation` and `io` do not
+import Qt, and the interface does not contain formulas: it shows what the
+engine computed.
 
-Contributions are licensed under the repository’s MIT License.
+## Scenarios
+
+No real equipment names and no claimed performance of real systems. Parameters
+should be typical of a class of radar or target, and the header comment should
+say what the scenario is meant to show.
+
+## Style
+
+Type hints on public functions. Docstrings where units or a contract are not
+obvious. Comments say why, not what. No decorative comment banners.
+
+Changes to the scenario format or the recording format need a round-trip test,
+and a breaking change needs a note under *Migrating* in the changelog.
+
+Contributions are accepted under the repository's MIT licence.

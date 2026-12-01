@@ -21,12 +21,14 @@ import queue
 import threading
 import time
 from dataclasses import replace
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Optional, Tuple
 
 from PySide6.QtCore import QObject, QThread, Signal
 
 from radarsim.simulation.engine import SimulationEngine
 from radarsim.simulation.frame import build_frame
+
+from .i18n import tr
 
 logger = logging.getLogger(__name__)
 
@@ -41,6 +43,16 @@ MAX_CATCH_UP_S = 0.1
 
 # Frames published per second (independent of the engine step rate).
 PUBLISH_RATE_HZ = 30.0
+
+
+def steps_due(debt_s: float, elapsed_s: float, dt: float, speed: float) -> Tuple[int, float]:
+    """
+    Whole engine steps owed after ``elapsed_s`` of wall-clock time at ``speed``,
+    and the simulated time left over for the next call.
+    """
+    debt_s += min(elapsed_s, MAX_CATCH_UP_S) * speed
+    steps = int(debt_s / dt)
+    return steps, debt_s - steps * dt
 
 
 class _PendingCall:
@@ -78,22 +90,27 @@ class SimulationWorker(QObject):
         super().__init__(parent)
         self.engine = engine
         self._commands: queue.SimpleQueue[_PendingCall] = queue.SimpleQueue()
-        self._running = False
+        # Set by stop(); never cleared, so a stop that arrives before the loop
+        # has begun is not lost.
+        self._stop_requested = False
         self._paused = False
         self._speed_factor = 1.0
         self._single_steps = 0
         self.include_rd_map = True
+        self.include_range_profile = False
+        # Wall clock and wait of the loop; tests put their own in.
+        self.clock: Callable[[], float] = time.perf_counter
+        self.sleep: Callable[[float], None] = time.sleep
 
     def run(self) -> None:
-        self._running = True
         sim_debt = 0.0  # simulated seconds owed to wall-clock time
-        last = time.perf_counter()
+        last = self.clock()
         last_publish = 0.0
         events = []
 
-        while self._running:
+        while not self._stop_requested:
             self._drain_commands()
-            now = time.perf_counter()
+            now = self.clock()
             elapsed, last = now - last, now
             dt = self.engine.dt
 
@@ -101,9 +118,7 @@ class SimulationWorker(QObject):
                 sim_debt = 0.0
                 steps, self._single_steps = self._single_steps, 0
             else:
-                sim_debt += min(elapsed, MAX_CATCH_UP_S) * self._speed_factor
-                steps = int(sim_debt / dt)
-                sim_debt -= steps * dt
+                steps, sim_debt = steps_due(sim_debt, elapsed, dt, self._speed_factor)
 
             if steps:
                 deadline = now + MAX_CATCH_UP_S
@@ -111,30 +126,34 @@ class SimulationWorker(QObject):
                     for _ in range(steps):
                         self.engine.step()
                         events.extend(self.engine.events)
-                        if time.perf_counter() > deadline:
+                        if self.clock() > deadline:
                             sim_debt = 0.0  # machine too slow: drop the backlog
                             break
                 except Exception as exc:
                     logger.exception("Simulation step failed")
                     self._set_paused(True)
-                    self.error.emit(f"Simulation paused after an error: {exc}")
+                    self.error.emit(tr("Simulation paused after an error: {error}").format(error=exc))
                     continue
 
                 if now - last_publish >= 1.0 / PUBLISH_RATE_HZ or self._paused:
-                    frame = build_frame(self.engine, dt, include_rd_map=self.include_rd_map)
+                    frame = build_frame(
+                        self.engine, dt, self.include_rd_map, self.include_range_profile
+                    )
                     frame = replace(frame, events=tuple(events))
                     events = []
                     self.frame_ready.emit(frame)
                     last_publish = now
 
-            time.sleep(0.004)
+            self.sleep(0.004)
 
         self._drain_commands()
         self.stopped.emit()
 
     def publish_now(self) -> None:
         """Emit a frame of the current state (e.g. after a command while paused)."""
-        frame = build_frame(self.engine, self.engine.dt, self.include_rd_map)
+        frame = build_frame(
+            self.engine, self.engine.dt, self.include_rd_map, self.include_range_profile
+        )
         self.frame_ready.emit(replace(frame, events=()))
 
     def enqueue(self, call: _PendingCall) -> None:
@@ -151,7 +170,7 @@ class SimulationWorker(QObject):
                 self.error.emit(str(call.error))
 
     def stop(self) -> None:
-        self._running = False
+        self._stop_requested = True
 
     def _set_paused(self, paused: bool) -> None:
         if paused != self._paused:
@@ -246,6 +265,9 @@ class SimulationThread(QThread):
 
     def set_include_rd_map(self, include: bool) -> None:
         self._worker.include_rd_map = include
+
+    def set_include_range_profile(self, include: bool) -> None:
+        self._worker.include_range_profile = include
 
     @property
     def is_paused(self) -> bool:

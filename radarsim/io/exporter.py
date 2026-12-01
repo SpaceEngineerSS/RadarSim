@@ -14,6 +14,8 @@ from typing import Any, Dict, List, Optional
 import numpy as np
 import yaml
 
+from radarsim.physics.rcs import ASPECT_PRESETS
+
 logger = logging.getLogger(__name__)
 
 
@@ -47,6 +49,10 @@ def scenario_dict(
         "environment": _environment(engine),
         "simulation": _simulation(engine),
     }
+    if engine.peers:
+        del data["radar"]
+        data["radars"] = [_radar(member) for member in engine.network_engines]
+        data["network"] = {"link_delay_ms": float(engine.network.latency.delay_s * 1000.0)}
     chaff, decoys = [], []
     for target in engine.targets:
         state = engine._initial_target_states.get(target.target_id, target.state)
@@ -125,18 +131,37 @@ def _radar(engine) -> Dict[str, Any]:
         antenna["scan_speed_deg_s"] = float(radar.scan_speed_deg_s)
     elif radar.scan_type.value == "stare":
         antenna["stare_azimuth_deg"] = float(np.degrees(radar.stare_azimuth_rad))
+    if radar.azimuth_pattern != "gaussian":
+        antenna["pattern"] = radar.azimuth_pattern
+    if radar.elevation_pattern != "stacked":
+        antenna["elevation_pattern"] = radar.elevation_pattern
+        antenna["elevation_boresight_deg"] = float(np.degrees(radar.elevation_boresight_rad))
+    if radar.elevation_min_rad > -np.pi / 2:
+        antenna["elevation_min_deg"] = float(np.degrees(radar.elevation_min_rad))
+    if radar.elevation_max_rad < np.pi / 2:
+        antenna["elevation_max_deg"] = float(np.degrees(radar.elevation_max_rad))
+    waveform: Dict[str, Any] = {}
+    if radar.resolve_range_ambiguity:
+        waveform["resolve_range_ambiguity"] = True
+    if radar._instrumented_range_m is not None:
+        waveform["instrumented_range_km"] = float(radar._instrumented_range_m) / 1000.0
+    if radar.prf_stagger:
+        waveform["prf_stagger"] = [float(v) for v in radar.prf_stagger]
+    if radar.modulation != "lfm":
+        waveform["modulation"] = radar.modulation
     return {
         "name": str(radar.radar_id),
         "frequency_hz": float(radar.frequency_hz),
         "power_watts": float(radar.power_watts),
         "prf_hz": float(radar.prf_hz),
         "pulse_width_s": float(radar.pulse_width_s),
+        **waveform,
         "system_losses_db": float(radar.system_losses_db),
         "antenna": antenna,
         "receiver": {
             "noise_figure_db": float(radar.noise_figure_db),
             "bandwidth_hz": float(radar.receiver_bandwidth_hz),
-            "system_temperature_k": float(radar.system_temperature_k),
+            "antenna_temperature_k": float(radar.antenna_temperature_k),
             "full_scale_dbm": float(engine.receiver_full_scale_dbm),
         },
         "position": _xyz(initial.position),
@@ -154,10 +179,27 @@ def _target(target, state) -> Dict[str, Any]:
         "initial_position": _xyz(state.position),
         "velocity": _velocity(state.velocity),
     }
+    if target.rcs_aspect is not None:
+        preset = next(
+            (name for name, profile in ASPECT_PRESETS.items() if profile == target.rcs_aspect), None
+        )
+        data["rcs_aspect"] = preset or [
+            {"aspect_deg": float(a), "relative_db": float(d)}
+            for a, d in zip(target.rcs_aspect.aspect_deg, target.rcs_aspect.relative_db)
+        ]
+    if target.rcs_table is not None:
+        data["rcs_table"] = [
+            {"frequency_hz": float(f), "rcs_m2": float(v)} for f, v in target.rcs_table
+        ]
+    if target.sphere_radius_m is not None:
+        data["sphere_radius_m"] = float(target.sphere_radius_m)
     if np.any(state.acceleration != 0.0):
         data["acceleration"] = _xyz(state.acceleration, ("ax_mps2", "ay_mps2", "az_mps2"))
     if target.turn_rate_rad_s != 0.0:
         data["turn_rate_deg_s"] = float(np.degrees(target.turn_rate_rad_s))
+    if target.waypoints:
+        data["waypoints"] = [_xyz(point) for point in target.waypoints]
+        data["load_factor_g"] = float(target.load_factor_g)
     if target.active_from_s > 0.0:
         data["deploy_time_s"] = target.active_from_s
     data["has_ecm"] = bool(target.has_jammer)
@@ -204,6 +246,10 @@ def _environment(engine) -> Dict[str, Any]:
     clutter: Dict[str, Any] = {}
     if engine.clutter_velocity_spread_mps is not None:
         clutter["velocity_spread_mps"] = float(engine.clutter_velocity_spread_mps)
+    if engine.clutter_weibull_shape != 2.0:
+        clutter["weibull_shape"] = float(engine.clutter_weibull_shape)
+    if engine.clutter_k_shape is not None:
+        clutter["k_shape"] = float(engine.clutter_k_shape)
     if engine.clutter_sectors:
         clutter["sectors"] = [
             {
@@ -244,7 +290,9 @@ def _simulation(engine) -> Dict[str, Any]:
         "range_noise_std_m": float(engine.range_noise_std),
         "angle_noise_std_rad": float(engine.angle_noise_std),
         "scan_gated_detection": bool(engine.scan_gated_detection),
-        "mti": {"enabled": bool(engine.mti_enabled), "threshold_mps": float(engine.mti_threshold_mps)},
+        "mti": {"enabled": bool(engine.mti_enabled), "order": int(engine.mti_order)},
+        "false_alarms": bool(engine.false_alarms_enabled),
+        "clutter_alarms": bool(engine.clutter_alarms_enabled),
         "monopulse": {"enabled": bool(engine.monopulse_enabled)},
         "eccm": {"frequency_agility": bool(engine.frequency_agility_enabled)},
     }
@@ -253,7 +301,21 @@ def _simulation(engine) -> Dict[str, Any]:
             "process_noise_mps2": float(engine.track_manager.kf.process_noise),
             "confirm_hits": int(engine.track_manager.confirm_hits),
             "max_misses": int(engine.track_manager.max_misses),
+            "filter": engine.track_manager.filter_type,
+            "association": engine.track_manager.association,
         }
+        if engine.track_manager.confirm_window is not None:
+            sim["tracker"]["confirm_window"] = int(engine.track_manager.confirm_window)
+    if not engine.earth_curvature:
+        sim["earth_curvature"] = False
+    if engine.multipath_enabled:
+        sim["multipath"] = {"enabled": True}
+        if engine.multipath_rms_height_m is not None:
+            sim["multipath"]["rms_height_m"] = float(engine.multipath_rms_height_m)
+    if engine.integration_mode != "noncoherent":
+        sim["integration"] = {"mode": engine.integration_mode}
+        if engine.binary_m is not None:
+            sim["integration"]["m"] = int(engine.binary_m)
     if engine.seed is not None:
         sim["seed"] = int(engine.seed)
     if engine.cfar is not None:

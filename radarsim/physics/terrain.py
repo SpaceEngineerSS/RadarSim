@@ -1,19 +1,10 @@
 """
-Terrain Model and Line-of-Sight Physics
+Terrain height and line of sight.
 
-Implements procedural terrain generation and line-of-sight (LOS) calculations
-for realistic radar occlusion by mountains and terrain features.
-
-Features:
-    - Procedural terrain using multi-octave noise (Perlin-like)
-    - Raymarching LOS algorithm with terrain intersection
-    - Earth curvature and refraction effects (4/3 Earth model)
-    - Terrain profile extraction for RHI scope
-
-References:
-    - Skolnik, "Radar Handbook", 3rd Ed., Chapter 2.12 (Radar Horizon)
-    - IEEE Std 686-2008: Radar Definitions
-    - ITU-R P.526: Propagation by diffraction
+Height is fractal noise of a few octaves plus Gaussian peaks placed by hand.
+Line of sight marches along the straight ray from radar to target over the
+4/3 Earth and stops where the ground is above the ray. There is no
+diffraction: a target behind a ridge is simply not seen.
 """
 
 from dataclasses import dataclass, field
@@ -24,9 +15,7 @@ import numpy as np
 
 from .constants import EARTH_RADIUS_EFFECTIVE
 
-# =============================================================================
-# PROCEDURAL TERRAIN GENERATION
-# =============================================================================
+# Procedural terrain generation
 
 
 @numba.jit(nopython=True, cache=True)
@@ -86,10 +75,8 @@ def _fractal_noise(
     seed: int = 12345,
 ) -> float:
     """
-    Multi-octave fractal noise for realistic terrain.
-
-    Combines multiple noise frequencies to create natural-looking terrain
-    with both large-scale features (mountains) and small-scale detail (ridges).
+    Sum of noise octaves: the first gives the mountains, the later ones the
+    ridges and gullies on them.
 
     Args:
         x: X coordinate
@@ -118,6 +105,11 @@ def _fractal_noise(
 
 # Gaussian half-width of explicit mountain peaks [m].
 MOUNTAIN_PEAK_SIGMA_M = 10000.0
+
+# Line-of-sight rays are sampled about every LOS_STEP_M of ground range.
+LOS_STEP_M = 250.0
+LOS_MIN_STEPS = 100
+LOS_MAX_STEPS = 4000
 
 
 @numba.jit(nopython=True, cache=True)
@@ -176,7 +168,7 @@ def _check_los_raycast(
     Returns:
         Tuple of (is_visible, block_range, block_x, block_y)
 
-    Reference: Skolnik, "Radar Handbook", 3rd Ed., Sec. 2.12; ITU-R P.453
+    Reference: Skolnik, "Radar Handbook", 3rd Ed.; ITU-R P.453
     """
     dx = target_x - radar_x
     dy = target_y - radar_y
@@ -214,11 +206,6 @@ def _check_los_raycast(
     return True, 0.0, 0.0, 0.0
 
 
-# =============================================================================
-# TERRAIN MAP CLASS
-# =============================================================================
-
-
 @dataclass
 class TerrainConfig:
     """
@@ -254,7 +241,7 @@ class TerrainMap:
     - Terrain profile extraction for visualization
     - Earth curvature effects
 
-    Reference: Skolnik, "Radar Handbook", 3rd Ed., Chapter 2.12
+    Reference: Skolnik, "Radar Handbook", 3rd Ed.
     """
 
     def __init__(self, config: Optional[TerrainConfig] = None) -> None:
@@ -268,8 +255,6 @@ class TerrainMap:
         self._peaks = np.array(self.config.mountain_peaks, dtype=np.float64).reshape(-1, 3)
 
         # Cache for performance
-        self._elevation_cache: dict = {}
-        self._cache_max_size = 10000
 
     def get_elevation(self, x: float, y: float) -> float:
         """
@@ -285,12 +270,7 @@ class TerrainMap:
         Returns:
             Terrain elevation [m] above sea level
         """
-        # Check cache
-        cache_key = (int(x / 100), int(y / 100))  # 100m resolution cache
-        if cache_key in self._elevation_cache:
-            return self._elevation_cache[cache_key]
-
-        total_height = float(
+        return float(
             _terrain_height(
                 float(x),
                 float(y),
@@ -304,14 +284,8 @@ class TerrainMap:
             )
         )
 
-        # Cache result
-        if len(self._elevation_cache) < self._cache_max_size:
-            self._elevation_cache[cache_key] = total_height
-
-        return total_height
-
     def check_line_of_sight(
-        self, radar_pos: np.ndarray, target_pos: np.ndarray, num_steps: int = 100
+        self, radar_pos: np.ndarray, target_pos: np.ndarray, num_steps: Optional[int] = None
     ) -> Tuple[bool, Optional[float], Optional[Tuple[float, float]]]:
         """
         Check if line-of-sight is clear between radar and target.
@@ -322,7 +296,7 @@ class TerrainMap:
         Args:
             radar_pos: Radar position [x, y, z] in meters
             target_pos: Target position [x, y, z] in meters
-            num_steps: Number of ray steps (higher = more accurate)
+            num_steps: Number of ray steps (default: one every LOS_STEP_M of path)
 
         Returns:
             Tuple of (is_visible, block_range_m, block_position):
@@ -330,7 +304,7 @@ class TerrainMap:
             - block_range_m: Distance to blocking terrain (None if visible)
             - block_position: (x, y) of blocking point (None if visible)
 
-        Reference: Skolnik, Chapter 2.12 - Radar Horizon
+        Reference: Skolnik - Radar Horizon
         """
         radar_pos = np.asarray(radar_pos, dtype=np.float64)
         target_pos = np.asarray(target_pos, dtype=np.float64)
@@ -340,6 +314,10 @@ class TerrainMap:
             radar_pos = np.array([radar_pos[0], radar_pos[1], 0.0])
         if len(target_pos) == 2:
             target_pos = np.array([target_pos[0], target_pos[1], 0.0])
+
+        if num_steps is None:
+            ground_range = float(np.hypot(target_pos[0] - radar_pos[0], target_pos[1] - radar_pos[1]))
+            num_steps = int(np.clip(np.ceil(ground_range / LOS_STEP_M), LOS_MIN_STEPS, LOS_MAX_STEPS))
 
         is_visible, block_range, block_x, block_y = _check_los_raycast(
             radar_pos[0],
@@ -363,43 +341,6 @@ class TerrainMap:
         else:
             return False, block_range, (block_x, block_y)
 
-    def get_terrain_profile(
-        self,
-        radar_pos: np.ndarray,
-        azimuth_rad: float,
-        max_range_m: float,
-        num_points: int = 100,
-    ) -> Tuple[np.ndarray, np.ndarray]:
-        """
-        Get terrain elevation profile along a radial from radar.
-
-        Used for RHI scope visualization.
-
-        Args:
-            radar_pos: Radar position [x, y, z] in meters
-            azimuth_rad: Azimuth angle [rad] (0 = North, clockwise)
-            max_range_m: Maximum range to sample [m]
-            num_points: Number of sample points
-
-        Returns:
-            Tuple of (ranges, elevations):
-            - ranges: Array of range values [m]
-            - elevations: Array of terrain heights [m]
-        """
-        ranges = np.linspace(0, max_range_m, num_points)
-        elevations = np.zeros(num_points)
-
-        # Direction vector
-        dx = np.sin(azimuth_rad)
-        dy = np.cos(azimuth_rad)
-
-        for i, r in enumerate(ranges):
-            x = radar_pos[0] + dx * r
-            y = radar_pos[1] + dy * r
-            elevations[i] = self.get_elevation(x, y)
-
-        return ranges, elevations
-
     def get_horizon_range(
         self, radar_altitude_m: float, target_altitude_m: float = 0.0
     ) -> float:
@@ -415,7 +356,7 @@ class TerrainMap:
         Returns:
             Maximum line-of-sight range [m]
 
-        Reference: Skolnik, Eq. 2.76
+        Reference: Skolnik
         """
         # 4/3 Earth radius for standard atmospheric refraction
         Re = EARTH_RADIUS_EFFECTIVE
@@ -425,14 +366,8 @@ class TerrainMap:
 
         return radar_horizon + target_horizon
 
-    def clear_cache(self) -> None:
-        """Clear elevation cache to free memory."""
-        self._elevation_cache.clear()
 
-
-# =============================================================================
-# PRESET TERRAIN CONFIGURATIONS
-# =============================================================================
+# Preset terrain configurations
 
 
 def create_flat_terrain() -> TerrainMap:
@@ -443,9 +378,7 @@ def create_flat_terrain() -> TerrainMap:
 
 def create_mountainous_terrain(seed: int = 42) -> TerrainMap:
     """
-    Create challenging mountainous terrain.
-
-    Features 2-3 km peaks with realistic ridgelines.
+    Relief with peaks of 2 to 3 km.
     """
     config = TerrainConfig(
         seed=seed,
@@ -480,68 +413,3 @@ def create_ambush_terrain() -> TerrainMap:
         ],
     )
     return TerrainMap(config)
-
-
-# =============================================================================
-# VALIDATION
-# =============================================================================
-
-
-def validate_los_physics() -> dict:
-    """
-    Validate line-of-sight calculations.
-
-    Test cases:
-    1. High-altitude target over mountains: Should be visible
-    2. Low-altitude target behind mountain: Should be blocked
-    3. Flat terrain: All targets visible
-
-    Returns:
-        Dict with validation results
-    """
-    # Create test terrain
-    terrain = create_ambush_terrain()
-
-    # Radar at origin, sea level
-    radar_pos = np.array([0.0, 0.0, 100.0])  # 100m altitude
-
-    # Test 1: High-flying target (10 km altitude)
-    high_target = np.array([50000.0, 60000.0, 10000.0])
-    visible_high, _, _ = terrain.check_line_of_sight(radar_pos, high_target)
-
-    # Test 2: Low target behind mountain (500m altitude)
-    low_target = np.array([60000.0, 70000.0, 500.0])
-    visible_low, block_range, block_pos = terrain.check_line_of_sight(
-        radar_pos, low_target
-    )
-
-    # Test 3: Horizon calculation
-    horizon_range = terrain.get_horizon_range(100.0, 100.0)
-
-    # Flat terrain test
-    flat_terrain = create_flat_terrain()
-    visible_flat, _, _ = flat_terrain.check_line_of_sight(radar_pos, low_target)
-
-    return {
-        "test_cases": {
-            "high_altitude_over_mountains": {
-                "target_altitude_m": 10000,
-                "is_visible": visible_high,
-                "expected": True,
-            },
-            "low_altitude_behind_mountain": {
-                "target_altitude_m": 500,
-                "is_visible": visible_low,
-                "block_range_km": block_range / 1000 if block_range else None,
-            },
-            "flat_terrain_always_visible": {
-                "is_visible": visible_flat,
-                "expected": True,
-            },
-        },
-        "horizon_range_km": horizon_range / 1000,
-        "validation": {
-            "high_target_correct": bool(visible_high),
-            "flat_terrain_correct": bool(visible_flat),
-        },
-    }

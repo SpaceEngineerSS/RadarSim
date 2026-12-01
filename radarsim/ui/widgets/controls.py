@@ -2,19 +2,19 @@
 
 from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 
-from PySide6.QtCore import Property, QRectF, QSize, Qt, Signal
+from PySide6.QtCore import Property, QEvent, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QPainter
 from PySide6.QtWidgets import (
     QAbstractButton,
     QButtonGroup,
     QComboBox,
     QDoubleSpinBox,
-    QFrame,
     QGridLayout,
     QHBoxLayout,
     QLabel,
     QSizePolicy,
     QToolButton,
+    QToolTip,
     QVBoxLayout,
     QWidget,
 )
@@ -28,12 +28,6 @@ def caption(text: str, role: str = "caption") -> QLabel:
     label = QLabel(text)
     label.setProperty("role", role)
     return label
-
-
-def separator() -> QFrame:
-    line = QFrame()
-    line.setObjectName("Separator")
-    return line
 
 
 class Section(QWidget):
@@ -66,6 +60,8 @@ class Section(QWidget):
         self.form.setHorizontalSpacing(SPACE.m)
         self.form.setVerticalSpacing(SPACE.s)
         self.form.setColumnStretch(0, 1)
+        # One width for the value column, whatever the labels of a section need.
+        self.form.setColumnMinimumWidth(1, 132)
         outer.addWidget(self.body)
         self._rows = 0
         self._update_icon(not collapsed)
@@ -74,6 +70,7 @@ class Section(QWidget):
 
     def add_row(self, label: str, widget: QWidget, hint: str = "") -> QWidget:
         text = caption(label)
+        widget.setAccessibleName(label)
         if hint:
             text.setToolTip(hint)
             widget.setToolTip(hint)
@@ -130,10 +127,20 @@ class NumberField(QDoubleSpinBox):
         self.setSingleStep(step or 10 ** -decimals * 10)
         self.setSuffix(f" {unit}" if unit else "")
         self.setAlignment(Qt.AlignmentFlag.AlignRight)
-        self.setButtonSymbols(QDoubleSpinBox.ButtonSymbols.NoButtons)
+        # The step buttons are hidden by the style sheet (zero width). Asking Qt
+        # for NoButtons as well leaves the edit field one pixel wide under a
+        # style sheet, and the number is not drawn.
         self.setKeyboardTracking(False)
         self.setMinimumWidth(104)
+        # The wheel belongs to the scrolling panel unless the field was clicked.
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.valueChanged.connect(lambda value: self.committed.emit(value * self._scale))
+
+    def wheelEvent(self, event) -> None:
+        if self.hasFocus():
+            super().wheelEvent(event)
+        else:
+            event.ignore()
 
     def set_si(self, value: float) -> None:
         """Show an SI value without emitting ``committed``."""
@@ -149,7 +156,8 @@ class ToggleSwitch(QAbstractButton):
         super().__init__(parent)
         self.setCheckable(True)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setFixedSize(30, 16)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.setFixedSize(34, 20)
         self._position = 0.0
         self.toggled.connect(self._animate)
 
@@ -172,7 +180,7 @@ class ToggleSwitch(QAbstractButton):
         self._set_position(1.0 if checked else 0.0)
 
     def sizeHint(self) -> QSize:
-        return QSize(30, 16)
+        return QSize(34, 20)
 
     def paintEvent(self, _event) -> None:
         p = palette()
@@ -189,10 +197,18 @@ class ToggleSwitch(QAbstractButton):
             mix = QColor(p.line)
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(mix)
-        painter.drawRoundedRect(QRectF(0, 3, 30, 10), 5, 5)
-        knob_x = 1 + self._position * 14
+        painter.drawRoundedRect(QRectF(2, 5, 30, 10), 5, 5)
+        knob_x = 3 + self._position * 14
         painter.setBrush(QColor(p.text if self.isEnabled() else p.text_faint))
-        painter.drawEllipse(QRectF(knob_x, 1, 14, 14))
+        painter.drawEllipse(QRectF(knob_x, 3, 14, 14))
+        if self.hasFocus():  # keyboard focus: a ring around the whole switch
+            ring = painter.pen()
+            ring.setStyle(Qt.PenStyle.SolidLine)
+            ring.setColor(QColor(p.accent))
+            ring.setWidthF(1.0)
+            painter.setPen(ring)
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawRoundedRect(QRectF(0.5, 0.5, 33, 19), 9.5, 9.5)
 
 
 class ChoiceBox(QComboBox):
@@ -204,14 +220,42 @@ class ChoiceBox(QComboBox):
         super().__init__(parent)
         for text, data in items:
             self.addItem(text, data)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        # The box is as wide as its place allows, not as its longest item.
+        self.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.setMinimumContentsLength(6)
         self.currentIndexChanged.connect(lambda i: self.chosen.emit(self.itemData(i)))
 
-    def set_data_silent(self, data) -> None:
+    def showPopup(self) -> None:
+        # The list shows every item in full even where the box cuts its text short.
+        view = self.view()
+        view.setMinimumWidth(max(self.width(), view.sizeHintForColumn(0) + 24))
+        super().showPopup()
+
+    def event(self, event) -> bool:
+        # A box too narrow for its text shows the text as a tooltip when it has none.
+        if event.type() == QEvent.Type.ToolTip and not self.toolTip():
+            needed = self.fontMetrics().horizontalAdvance(self.currentText()) + 34
+            if needed > self.width():
+                QToolTip.showText(event.globalPos(), self.currentText(), self)
+                return True
+        return super().event(event)
+
+    def wheelEvent(self, event) -> None:
+        if self.hasFocus():
+            super().wheelEvent(event)
+        else:
+            event.ignore()
+
+    def set_data_silent(self, data, label: Optional[str] = None) -> None:
+        """Select ``data``; a value that is not listed is added so it can be shown."""
         index = self.findData(data)
-        if index >= 0:
-            self.blockSignals(True)
-            self.setCurrentIndex(index)
-            self.blockSignals(False)
+        self.blockSignals(True)
+        if index < 0:
+            self.addItem(label if label is not None else str(data), data)
+            index = self.count() - 1
+        self.setCurrentIndex(index)
+        self.blockSignals(False)
 
 
 class Segmented(QWidget):

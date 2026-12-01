@@ -19,6 +19,14 @@ def set_palette(value: Palette) -> None:
     _current = value
 
 
+def scope_palette() -> Palette:
+    """
+    Colours of whatever is drawn on a scope. The scopes are dark in both
+    themes, as a display in a dim room is, so this is always the dark palette.
+    """
+    return DARK
+
+
 __all__ = [
     "ASSETS",
     "DARK",
@@ -29,5 +37,6 @@ __all__ = [
     "Palette",
     "affiliation_colour",
     "palette",
+    "scope_palette",
     "set_palette",
 ]

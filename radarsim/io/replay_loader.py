@@ -27,10 +27,12 @@ import json
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple, Union
 
-import h5py
 import numpy as np
 
 from radarsim.physics.geometry import polar_from_enu
+
+# A target counts as present this long before its first and after its last sample [s].
+SAMPLE_TOLERANCE_S = 0.5
 
 
 def _parse_target_id(raw: Any) -> Union[int, str]:
@@ -81,35 +83,6 @@ class SimulationState:
     frequency_hz: float = 10e9
     power_watts: float = 100e3
 
-    def to_dict(self) -> Dict[str, Any]:
-        """Convert to dict format expected by PPI/A-scope."""
-        return {
-            "time": self.time,
-            "targets": [
-                {
-                    "id": t.target_id,
-                    "type": t.target_type,
-                    "range_km": t.range_km,
-                    "azimuth_rad": np.radians(t.azimuth_deg),
-                    "azimuth_deg": t.azimuth_deg,
-                    "snr_db": t.snr_db,
-                    "is_detected": t.is_detected,
-                    "velocity_mps": t.speed_mps,
-                    "rcs_m2": t.rcs_m2,
-                    "has_jammer": t.has_jammer,
-                    "position": t.position.tolist(),
-                    "velocity": t.velocity.tolist(),
-                }
-                for t in self.targets
-            ],
-            "detection_count": self.detection_count,
-            "total_targets": self.total_targets,
-            "radar": {
-                "antenna_azimuth_rad": self.beam_azimuth_rad,
-            },
-        }
-
-
 @dataclass
 class ReplayMetadata:
     """Metadata from HDF5 recording file."""
@@ -156,7 +129,7 @@ class ReplayLoader:
             ValueError: If file format is invalid
         """
         self.filepath = filepath
-        self._file: Optional[h5py.File] = None
+        self._file: Any = None
         self._timestamps: Optional[np.ndarray] = None
         self._target_data: Dict[
             Union[int, str], Dict[str, Any]
@@ -171,7 +144,9 @@ class ReplayLoader:
     def _open_file(self) -> None:
         """Open and validate HDF5 file."""
         try:
-            self._file = h5py.File(self.filepath, "r")
+            from .recording import _h5py
+
+            self._file = _h5py().File(self.filepath, "r")
         except OSError as e:
             raise FileNotFoundError(f"Cannot open file: {self.filepath}") from e
 
@@ -357,8 +332,6 @@ class ReplayLoader:
         Returns:
             SimulationState with all targets at time t
         """
-        i0, i1, alpha = self._find_time_indices(t)
-
         # Find measurements near this time
         measurement_lookup: Dict[Union[int, str], Dict[str, Any]] = {}
         if self._measurements and len(self._measurements["time"]) > 0:
@@ -386,21 +359,19 @@ class ReplayLoader:
             if positions is None or len(positions) == 0:
                 continue
 
-            # Find indices for this target's data
-            n_pos = len(positions)
-            i0_clamped = min(i0, n_pos - 1)
-            i1_clamped = min(i1, n_pos - 1)
+            # Each target has its own time column (t, x, y, z): one released or
+            # added later than the others is absent before its first sample.
+            times = positions[:, 0]
+            if t < times[0] - SAMPLE_TOLERANCE_S or t > times[-1] + SAMPLE_TOLERANCE_S:
+                continue
+            i1 = int(np.clip(np.searchsorted(times, t), 1, len(times) - 1)) if len(times) > 1 else 0
+            i0 = max(i1 - 1, 0)
+            span = times[i1] - times[i0]
+            alpha = float(np.clip((t - times[i0]) / span, 0.0, 1.0)) if span > 0.0 else 0.0
+            position = positions[i0, 1:4] + alpha * (positions[i1, 1:4] - positions[i0, 1:4])
 
-            # Interpolate position (columns: t, x, y, z)
-            pos0 = positions[i0_clamped, 1:4]
-            pos1 = positions[i1_clamped, 1:4]
-            position = pos0 + alpha * (pos1 - pos0)
-
-            # Get velocity
-            if velocities is not None and len(velocities) > 0:
-                vel0 = velocities[min(i0_clamped, len(velocities) - 1), 1:4]
-                vel1 = velocities[min(i1_clamped, len(velocities) - 1), 1:4]
-                velocity = vel0 + alpha * (vel1 - vel0)
+            if velocities is not None and len(velocities) == len(positions):
+                velocity = velocities[i0, 1:4] + alpha * (velocities[i1, 1:4] - velocities[i0, 1:4])
             else:
                 velocity = np.zeros(3)
 
@@ -446,60 +417,3 @@ class ReplayLoader:
             frequency_hz=self.metadata.frequency_hz if self.metadata else 10e9,
             power_watts=self.metadata.power_watts if self.metadata else 100e3,
         )
-
-    def get_snr_history(self, target_id: Optional[Union[int, str]] = None) -> Tuple[np.ndarray, np.ndarray]:
-        """
-        Get SNR values over time.
-
-        Args:
-            target_id: Optional target ID filter
-
-        Returns:
-            (times, snr_values) arrays
-        """
-        if self._measurements is None or len(self._measurements["time"]) == 0:
-            return np.array([]), np.array([])
-
-        times = self._measurements["time"]
-        snr_values = self._measurements["snr_db"]
-
-        if target_id is not None:
-            mask = self._measurements["target_id"] == target_id
-            times = times[mask]
-            snr_values = snr_values[mask]
-
-        return times, snr_values
-
-    def get_detection_stats(self) -> Dict[str, Any]:
-        """
-        Get detection statistics for analysis.
-
-        Returns:
-            Dictionary with detection metrics
-        """
-        if self._measurements is None or len(self._measurements["time"]) == 0:
-            return {
-                "total_measurements": 0,
-                "total_detections": 0,
-                "detection_rate": 0.0,
-                "mean_snr": 0.0,
-                "max_snr": 0.0,
-                "min_snr": 0.0,
-                "duration": 0.0,
-            }
-
-        detected = self._measurements["detected"]
-        snr_values = self._measurements["snr_db"]
-
-        total = len(detected)
-        n_detected = np.sum(detected)
-
-        return {
-            "total_measurements": total,
-            "total_detections": int(n_detected),
-            "detection_rate": float(n_detected / total) if total > 0 else 0.0,
-            "mean_snr": float(np.mean(snr_values)),
-            "max_snr": float(np.max(snr_values)),
-            "min_snr": float(np.min(snr_values)),
-            "duration": self.duration,
-        }

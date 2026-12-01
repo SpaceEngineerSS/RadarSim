@@ -14,9 +14,9 @@ off-boresight angles cannot be recovered. Thermal noise gives the angle
 accuracy σθ = θ3 / (km · sqrt(2 · SNR)).
 
 References:
-    - Sherman & Barton, "Monopulse Principles and Techniques", 2nd Ed., Ch. 3
-    - Barton, "Radar System Analysis and Modeling" (2005), Eq. 9.2.4
-    - Skolnik, "Radar Handbook", 3rd Ed., Ch. 9
+    - Sherman & Barton, "Monopulse Principles and Techniques", 2nd Ed.
+    - Barton, "Radar System Analysis and Modeling" (2005)
+    - Skolnik, "Radar Handbook", 3rd Ed.
 """
 
 from dataclasses import dataclass

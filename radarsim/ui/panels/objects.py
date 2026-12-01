@@ -82,6 +82,7 @@ class ObjectsPanel(QFrame):
         header.setContentsMargins(SPACE.lg, SPACE.m, SPACE.lg, 0)
         layout.addWidget(header)
         self._list = QTreeWidget()
+        self._list.setAccessibleName(tr("Objects"))
         self._list.setColumnCount(2)
         self._list.setHeaderHidden(True)
         self._list.setRootIsDecorated(False)
@@ -139,8 +140,9 @@ class ObjectsPanel(QFrame):
             self._list.takeTopLevelItem(self._list.indexOfTopLevelItem(item))
         confirmed = sum(1 for t in frame.tracks if t.status == "confirmed")
         self._summary.setText(
-            f"{len(frame.targets)} {tr('objects')} · {confirmed} {tr('confirmed tracks')} · "
-            f"{frame.detections}/{frame.looks} {tr('detections')}"
+            tr("{objects} objects · {tracks} confirmed tracks · {detections} of {looks} looks detected").format(
+                objects=len(frame.targets), tracks=confirmed, detections=frame.detections, looks=frame.looks
+            )
         )
 
     def select(self, target_id: Optional[int]) -> None:

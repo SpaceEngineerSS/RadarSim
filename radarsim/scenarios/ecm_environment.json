@@ -21,7 +21,7 @@
     "receiver": {
       "noise_figure_db": 4.0,
       "bandwidth_hz": 2000000,
-      "system_temperature_k": 290,
+      "antenna_temperature_k": 290,
       "full_scale_dbm": -25
     },
     "position": {

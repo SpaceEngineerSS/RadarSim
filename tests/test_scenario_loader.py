@@ -9,18 +9,18 @@ SCENARIOS = Path(__file__).parents[1] / "radarsim" / "scenarios"
 
 
 def test_f16_scenario_parameters_reach_engine():
-    loader = ScenarioLoader(str(SCENARIOS / "f16_vs_sa6.yaml"))
+    loader = ScenarioLoader(str(SCENARIOS / "escort_jamming.yaml"))
     engine = loader.create_simulation_engine()
 
     assert engine.radar.frequency_hz == pytest.approx(3.0e9)
-    assert engine.radar.prf_hz == pytest.approx(2000.0)
-    assert engine.radar.pulse_width_s == pytest.approx(2.0e-6)
-    assert engine.radar.receiver_bandwidth_hz == pytest.approx(100.0e6)
+    assert engine.radar.prf_hz == pytest.approx(1500.0)
+    assert engine.radar.pulse_width_s == pytest.approx(6.5e-6)
+    assert engine.radar.receiver_bandwidth_hz == pytest.approx(2.0e6)
     assert engine.radar.noise_figure_db == pytest.approx(3.0)
     assert engine.receiver_full_scale_dbm == pytest.approx(-20.0)
-    assert engine._radar_params.noise_bandwidth == pytest.approx(100.0e6)
-    assert engine._radar_params.prf == pytest.approx(2000.0)
-    assert engine._radar_params.pulse_width == pytest.approx(2.0e-6)
+    assert engine._radar_params.noise_bandwidth == pytest.approx(2.0e6)
+    assert engine._radar_params.prf == pytest.approx(1500.0)
+    assert engine._radar_params.pulse_width == pytest.approx(6.5e-6)
     assert engine.probability_false_alarm == pytest.approx(1.0e-6)
     assert engine.clutter_enabled is True
     assert engine.terrain_type == "rural"
@@ -39,10 +39,17 @@ def test_hypersonic_scenario_preserves_high_prf_and_atmosphere():
     assert engine.radar.frequency_hz == pytest.approx(35.0e9)
     assert engine.radar.prf_hz == pytest.approx(100_000.0)
     assert engine.radar.receiver_bandwidth_hz == pytest.approx(20.0e6)
-    assert engine.atmospheric_temperature_c == pytest.approx(-60.0)
-    assert engine.atmospheric_pressure_hpa == pytest.approx(5.0)
-    assert engine.water_vapor_density_g_m3 == 0.0
+    # ``environment`` holds the air at the surface also for a seeker at 20 km;
+    # the thin air on its path follows from the reference atmosphere.
+    assert engine.atmospheric_temperature_c == pytest.approx(15.0)
+    assert engine.atmospheric_pressure_hpa == pytest.approx(1013.25)
+    assert engine.water_vapor_density_g_m3 == pytest.approx(7.5)
     assert engine.probability_false_alarm == pytest.approx(1.0e-5)
+    look = engine.evaluate_look(
+        engine.targets[0].position, engine.targets[0].velocity, 0.5, engine.targets[0].swerling_model, 1
+    )
+    sea_level_db = 2.0 * 0.10 * look.true_range_m / 1000.0  # 0.10 dB/km one way at 35 GHz at sea level
+    assert 0.0 < look.atmospheric_loss_db < 0.05 * sea_level_db
 
 
 def test_invalid_false_alarm_probability_is_rejected(tmp_path):
@@ -66,7 +73,7 @@ simulation:
 
 def test_exported_scenario_round_trips_runtime_parameters(tmp_path):
     original = ScenarioLoader(
-        str(SCENARIOS / "f16_vs_sa6.yaml")
+        str(SCENARIOS / "escort_jamming.yaml")
     ).create_simulation_engine()
     exported = tmp_path / "round_trip.yaml"
 

@@ -1,12 +1,14 @@
 """
-Radar Equation Calculations with Numba JIT Optimization
+The monostatic radar equation: received power, noise power from the system
+noise temperature, signal-to-noise ratio, the range for a given SNR, and the
+Doppler shift.
 
-Core radar equation calculations for signal power, SNR, and detection range.
-All functions are optimized with Numba for high-performance computing.
+The scalar kernels are compiled with numba; the functions that take a
+``RadarParameters`` call them.
 
 References:
-    - Skolnik, "Radar Handbook", 3rd Ed., McGraw-Hill, 2008, Chapter 2
-    - IEEE Std 686-2008, "IEEE Standard Radar Definitions"
+    Skolnik, M. I. (ed.), "Radar Handbook", 3rd Ed., McGraw-Hill, 2008
+    Blake, L. V., "Radar Range-Performance Analysis", Lexington Books, 1980
 """
 
 from dataclasses import dataclass
@@ -16,7 +18,6 @@ import numba
 import numpy as np
 
 from .constants import (
-    BOLTZMANN_CONSTANT,
     SPEED_OF_LIGHT,
     STANDARD_TEMPERATURE,
 )
@@ -38,7 +39,7 @@ class RadarParameters:
         system_losses_tx: Transmit system losses [dB]
         system_losses_rx: Receive system losses [dB]
         noise_figure: Receiver noise figure [dB]
-        temperature: System temperature [K]
+        temperature: Antenna noise temperature Ta [K]
         pulse_width: Pulse width [s]
         prf: Pulse Repetition Frequency [Hz]
         beamwidth_az: Azimuth 3dB beamwidth [rad]
@@ -76,9 +77,7 @@ class RadarParameters:
             self.antenna_gain_rx = self.antenna_gain_tx
 
 
-# =============================================================================
-# NUMBA JIT-COMPILED FUNCTIONS
-# =============================================================================
+# Compiled kernels
 
 
 @numba.jit(nopython=True, cache=True)
@@ -94,7 +93,7 @@ def _calculate_received_power_jit(
     atm_loss_linear: float = 1.0,
 ) -> float:
     """
-    JIT-compiled radar equation (Eq. 2.1, Skolnik 3rd Ed.)
+    Radar equation, compiled.
 
     Pr = (Pt * Gt * Gr * λ² * σ) / ((4π)³ * R⁴ * Lt * Lr * La)
 
@@ -152,12 +151,15 @@ def _calculate_noise_power_jit(
     temperature: float, bandwidth: float, noise_figure_linear: float
 ) -> float:
     """
-    JIT-compiled thermal noise power (Eq. 2.4, Skolnik 3rd Ed.)
+    Thermal noise power referred to the receiver input, Pn = k * Ts * B.
 
-    Pn = k * T * B * F
+    The system noise temperature is the antenna temperature plus the receiver's
+    own contribution, Ts = Ta + T0 (F - 1), with T0 = 290 K by the definition of
+    the noise figure F (Blake 1980; Skolnik 2008). For
+    Ta = T0 this is the familiar k T0 B F.
 
     Args:
-        temperature: System temperature [K]
+        temperature: Antenna noise temperature Ta [K]
         bandwidth: Noise bandwidth [Hz]
         noise_figure_linear: Noise figure [linear]
 
@@ -165,7 +167,8 @@ def _calculate_noise_power_jit(
         Noise power [W]
     """
     k = 1.380649e-23  # Boltzmann constant
-    return k * temperature * bandwidth * noise_figure_linear
+    system_temperature = temperature + 290.0 * (noise_figure_linear - 1.0)
+    return k * system_temperature * bandwidth
 
 
 @numba.jit(nopython=True, cache=True)
@@ -182,7 +185,7 @@ def _calculate_doppler_shift_jit(radial_velocity: float, wavelength: float) -> f
     Returns:
         Doppler shift [Hz] (negative for a receding target)
 
-    Reference: Skolnik, Chapter 3; Richards (2005), Eq. 2.42
+    Reference: Skolnik; Richards (2005)
     """
     return -2.0 * radial_velocity / wavelength
 
@@ -254,7 +257,7 @@ def _calculate_detection_range_jit(
     loss_rx_linear: float,
 ) -> float:
     """
-    JIT-compiled maximum detection range (Eq. 2.1 rearranged)
+    Radar equation solved for range, compiled.
 
     Rmax = [(Pt * Gt * Gr * λ² * σ) / ((4π)³ * Lt * Lr * Pr_min)]^(1/4)
 
@@ -274,9 +277,21 @@ def _calculate_detection_range_jit(
     return (numerator / denominator) ** 0.25
 
 
-# =============================================================================
-# HIGH-LEVEL API FUNCTIONS
-# =============================================================================
+# Functions on RadarParameters
+
+
+def system_noise_temperature(antenna_temperature_k: float, noise_figure_db: float) -> float:
+    """Ts = Ta + T0 (F - 1) [K] (Blake 1980)."""
+    return antenna_temperature_k + STANDARD_TEMPERATURE * (10.0 ** (noise_figure_db / 10.0) - 1.0)
+
+
+def noise_power_watts(
+    antenna_temperature_k: float, bandwidth_hz: float, noise_figure_db: float
+) -> float:
+    """Receiver noise power k Ts B [W]."""
+    return _calculate_noise_power_jit(
+        antenna_temperature_k, bandwidth_hz, 10.0 ** (noise_figure_db / 10.0)
+    )
 
 
 def calculate_received_power(
@@ -296,7 +311,7 @@ def calculate_received_power(
     Returns:
         Received power [W]
 
-    Reference: Skolnik, "Radar Handbook", 3rd Ed., Eq. 2.1
+    Reference: Skolnik, "Radar Handbook", 3rd Ed.
     """
     assert radar.antenna_gain_rx is not None  # filled in by __post_init__
     gain_tx_linear = 10 ** (radar.antenna_gain_tx / 10)
@@ -324,7 +339,7 @@ def calculate_snr(
     """
     Calculate Signal-to-Noise Ratio.
 
-    SNR = Pr / (k * T * B * F)
+    SNR = Pr / (k * Ts * B), Ts = Ta + T0 (F - 1)
 
     Args:
         radar: Radar system parameters
@@ -335,7 +350,7 @@ def calculate_snr(
     Returns:
         SNR [dB]
 
-    Reference: Skolnik, "Radar Handbook", 3rd Ed., Eq. 2.6
+    Reference: Skolnik, "Radar Handbook", 3rd Ed.
     """
     received_power = calculate_received_power(radar, rcs, range_m, atmospheric_loss_db)
 
@@ -365,7 +380,7 @@ def calculate_detection_range(
     Returns:
         Maximum detection range [m]
 
-    Reference: Skolnik, "Radar Handbook", 3rd Ed., Eq. 2.1
+    Reference: Skolnik, "Radar Handbook", 3rd Ed.
     """
     assert radar.antenna_gain_rx is not None  # filled in by __post_init__
     gain_tx_linear = 10 ** (radar.antenna_gain_tx / 10)
@@ -401,21 +416,19 @@ def calculate_doppler_shift(
     radar_vel: np.ndarray = None,
 ) -> float:
     """
-    Calculate Doppler shift for a target.
-
-    fd = -2 * Vr / λ
+    Doppler shift of a target's echo, fd = -2 vr / lambda.
 
     Args:
         radar: Radar system parameters
-        target_pos: Target position [x, y, z] [m]
-        target_vel: Target velocity [vx, vy, vz] [m/s]
-        radar_pos: Radar position [x, y, z] [m] (default: origin)
-        radar_vel: Radar velocity [vx, vy, vz] [m/s] (default: stationary)
+        target_pos: Target position (x, y, z) in metres
+        target_vel: Target velocity (vx, vy, vz) in m/s
+        radar_pos: Radar position (x, y, z) in metres; the origin if not given
+        radar_vel: Radar velocity (vx, vy, vz) in m/s; at rest if not given
 
     Returns:
         Doppler shift [Hz] (negative = target receding, positive = approaching)
 
-    Reference: Skolnik, "Radar Handbook", 3rd Ed., Chapter 3
+    Reference: Skolnik, "Radar Handbook", 3rd Ed.
     """
     if radar_pos is None:
         radar_pos = np.zeros(3)
@@ -433,206 +446,3 @@ def calculate_doppler_shift(
     )
 
     return _calculate_doppler_shift_jit(radial_velocity, radar.wavelength)
-
-
-# =============================================================================
-# VALIDATION FUNCTIONS (Reference: Skolnik "Radar Handbook" 3rd Ed.)
-# =============================================================================
-
-
-def validate_skolnik_example_2_1() -> dict:
-    """
-    Validate radar equation implementation against Skolnik-style parameters.
-
-    Reference: Skolnik, M.I. (2008). "Radar Handbook", 3rd Ed., Chapter 2
-
-    This validation uses typical radar parameters and verifies the
-    radar equation implementation produces physically correct results.
-
-    Problem Parameters (typical search radar):
-        Pt = 1.5 MW (1.5 × 10^6 W)
-        f = 10 GHz (λ ≈ 0.03 m)
-        G = 45 dB (linear = 31622.78)
-        σ = 1 m²
-        R = 200 km (2 × 10^5 m) - adjusted for detectable SNR
-        T0 = 290 K
-        Fn = 3 dB (linear = 1.995)
-        B = 1 MHz (10^6 Hz)
-        Lsys = 0 dB (lossless for clean validation)
-
-    Computed SNR should be approximately 17.26 dB
-
-    Returns:
-        Dict containing computed values, expected values, and validation status
-    """
-    import math
-
-    # Input Constants for validation
-    # Using R = 200 km and L = 0 dB to achieve ~13 dB SNR
-    Pt = 1.5e6  # Transmitted power [W]
-    f = 10.0e9  # Frequency [Hz]
-    c = SPEED_OF_LIGHT  # Speed of light [m/s]
-    wavelength = c / f  # λ ≈ 0.02998 m
-    G_dB = 45.0  # Antenna gain [dB]
-    G_linear = 10 ** (G_dB / 10)  # ≈ 31622.78
-    sigma = 1.0  # RCS [m²]
-    R = 200e3  # Range [m] - 200 km for detectable SNR
-    T0 = 290.0  # Temperature [K]
-    Fn_dB = 3.0  # Noise figure [dB]
-    Fn_linear = 10 ** (Fn_dB / 10)  # ≈ 1.995
-    B = 1.0e6  # Bandwidth [Hz]
-    Lsys_dB = 0.0  # System losses [dB] - lossless for clean validation
-    Lsys_linear = 10 ** (Lsys_dB / 10)  # = 1.0
-
-    # Boltzmann constant (CODATA 2018)
-    k = BOLTZMANN_CONSTANT  # 1.380649e-23 J/K
-
-    # Step 1: Calculate Noise Power
-    # N = k × T0 × B × Fn
-    noise_power = k * T0 * B * Fn_linear
-
-    # Step 2: Calculate Received Power using Radar Equation
-    # Pr = (Pt × G² × λ² × σ) / ((4π)³ × R⁴ × Lsys)
-    four_pi_cubed = (4.0 * math.pi) ** 3  # ≈ 1984.40
-    numerator = Pt * (G_linear**2) * (wavelength**2) * sigma
-    denominator = four_pi_cubed * (R**4) * Lsys_linear
-    received_power = numerator / denominator
-
-    # Step 3: Calculate SNR
-    snr_linear = received_power / noise_power
-    snr_dB = 10 * math.log10(snr_linear)
-
-    # Expected SNR: Pre-computed using the standard radar equation
-    # For Pt=1.5MW, G=45dB, σ=1m², R=200km, F=3dB, L=0dB: SNR ≈ 17.26 dB
-    # This validates that code matches the mathematical formula
-    expected_snr_dB = 17.26  # Pre-computed reference value
-    tolerance_dB = 0.5
-
-    # Validation
-    is_valid = abs(snr_dB - expected_snr_dB) <= tolerance_dB
-
-    return {
-        "input_parameters": {
-            "Pt_W": Pt,
-            "frequency_Hz": f,
-            "wavelength_m": wavelength,
-            "G_dB": G_dB,
-            "G_linear": G_linear,
-            "sigma_m2": sigma,
-            "R_m": R,
-            "T0_K": T0,
-            "Fn_dB": Fn_dB,
-            "Fn_linear": Fn_linear,
-            "B_Hz": B,
-            "Lsys_dB": Lsys_dB,
-            "Lsys_linear": Lsys_linear,
-        },
-        "computed_values": {
-            "noise_power_W": noise_power,
-            "received_power_W": received_power,
-            "snr_linear": snr_linear,
-            "snr_dB": snr_dB,
-        },
-        "expected_values": {
-            "snr_dB": expected_snr_dB,
-            "tolerance_dB": tolerance_dB,
-        },
-        "validation": {
-            "is_valid": is_valid,
-            "error_dB": abs(snr_dB - expected_snr_dB),
-            "reference": 'Skolnik, "Radar Handbook", 3rd Ed., Chapter 2, Example 2.1',
-        },
-    }
-
-
-@numba.jit(nopython=True, cache=True)
-def _calculate_bistatic_received_power_jit(
-    power_tx: float,
-    gain_tx_linear: float,
-    gain_rx_linear: float,
-    wavelength: float,
-    rcs_bistatic: float,
-    range_tx: float,
-    range_rx: float,
-    loss_linear: float,
-) -> float:
-    """
-    JIT-compiled bistatic radar equation
-
-    Pr = (Pt × Gt × Gr × λ² × σb) / ((4π)³ × Rt² × Rr² × L)
-
-    Reference: Skolnik, "Radar Handbook", 3rd Ed., Eq. 2.46
-
-    Args:
-        power_tx: Transmitted power [W]
-        gain_tx_linear: Transmit antenna gain [linear]
-        gain_rx_linear: Receive antenna gain [linear]
-        wavelength: Radar wavelength [m]
-        rcs_bistatic: Bistatic RCS [m²]
-        range_tx: Transmitter-to-target range [m]
-        range_rx: Target-to-receiver range [m]
-        loss_linear: System losses [linear]
-
-    Returns:
-        Received power [W]
-    """
-    if range_tx < 1.0:
-        range_tx = 1.0
-    if range_rx < 1.0:
-        range_rx = 1.0
-
-    four_pi_cubed = 1984.401710639287
-
-    numerator = (
-        power_tx * gain_tx_linear * gain_rx_linear * (wavelength**2) * rcs_bistatic
-    )
-    denominator = four_pi_cubed * (range_tx**2) * (range_rx**2) * loss_linear
-
-    return numerator / denominator
-
-
-def calculate_bistatic_received_power(
-    power_tx: float,
-    gain_tx_dB: float,
-    gain_rx_dB: float,
-    frequency_Hz: float,
-    rcs_bistatic: float,
-    range_tx_m: float,
-    range_rx_m: float,
-    system_loss_dB: float = 0.0,
-) -> float:
-    """
-    Calculate received power for bistatic radar configuration.
-
-    Pr = (Pt × Gt × Gr × λ² × σb) / ((4π)³ × Rt² × Rr² × L)
-
-    Args:
-        power_tx: Transmitted power [W]
-        gain_tx_dB: Transmit antenna gain [dB]
-        gain_rx_dB: Receive antenna gain [dB]
-        frequency_Hz: Operating frequency [Hz]
-        rcs_bistatic: Bistatic RCS [m²]
-        range_tx_m: Transmitter-to-target range [m]
-        range_rx_m: Target-to-receiver range [m]
-        system_loss_dB: Combined system losses [dB]
-
-    Returns:
-        Received power [W]
-
-    Reference: Skolnik, "Radar Handbook", 3rd Ed., Eq. 2.46
-    """
-    wavelength = SPEED_OF_LIGHT / frequency_Hz
-    gain_tx_linear = 10 ** (gain_tx_dB / 10)
-    gain_rx_linear = 10 ** (gain_rx_dB / 10)
-    loss_linear = 10 ** (system_loss_dB / 10)
-
-    return _calculate_bistatic_received_power_jit(
-        power_tx,
-        gain_tx_linear,
-        gain_rx_linear,
-        wavelength,
-        rcs_bistatic,
-        range_tx_m,
-        range_rx_m,
-        loss_linear,
-    )

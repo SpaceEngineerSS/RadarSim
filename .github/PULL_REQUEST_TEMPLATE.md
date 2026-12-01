@@ -1,21 +1,16 @@
-## Description
-Brief description of the changes.
+## What changes and why
 
-## Related Issue
-Fixes #(issue number)
 
-## Type of Change
-- [ ] Bug fix (non-breaking change fixing an issue)
-- [ ] New feature (non-breaking change adding functionality)
-- [ ] Breaking change (fix or feature causing existing functionality to break)
-- [ ] Documentation update
+## How it was checked
 
-## Checklist
-- [ ] My code follows the project's style guidelines
-- [ ] I have performed a self-review of my code
-- [ ] I have added tests that prove my fix/feature works
-- [ ] New and existing unit tests pass locally
-- [ ] I have updated the documentation accordingly
+<!-- For a model: the source (author, title, year) and the independent result the new test compares with. -->
 
-## Screenshots (if applicable)
-Add screenshots to demonstrate UI changes.
+
+## Does it change results?
+
+<!-- Do built-in scenarios give other numbers now? If so, which, and are CHANGELOG.md and docs/scenarios.md updated? -->
+
+
+- [ ] `ruff check .`, `mypy radarsim` and `pytest` pass
+- [ ] the documentation says what the code now does
+- [ ] new interface strings have a Turkish entry

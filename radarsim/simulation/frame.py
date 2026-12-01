@@ -58,16 +58,32 @@ class TargetFrame:
     rcs_m2: float
     snr_db: float  # last look
     pd: float  # last look
-    looked_at: bool  # beam swept the target this step
-    detected: bool  # detected this step
+    looked_at: bool  # beam swept the target since the previous frame
+    detected: bool  # that look detected it
     last_look_detected: bool  # outcome of the most recent look
     last_look_time: float  # simulation time of that look (nan before the first)
-    measured_position: Optional[Vec3]  # ENU plot of this step's detection
+    measured_position: Optional[Vec3]  # ENU plot of that detection
+    swerling_case: int
+    turn_rate: float  # rad/s, positive clockwise seen from above
     masked: bool
     jammer_active: bool
     ecm_type: str
     jammer_loss_db: float
     clutter_loss_db: float
+    waypoints: Tuple[Vec3, ...] = ()  # route still to be flown
+    load_factor_g: float = 3.0  # of the turns between waypoints
+
+
+@dataclass(frozen=True)
+class PlotFrame:
+    """One detection as the radar measured it."""
+
+    time: float
+    target_id: int  # truth association, for analysis only
+    position: Vec3  # measured, ENU
+    range_m: float
+    azimuth: float
+    snr_db: float
 
 
 @dataclass(frozen=True)
@@ -82,6 +98,11 @@ class TrackFrame:
     misses: int
     covariance: Tuple[Tuple[float, float], Tuple[float, float]]
     history: Tuple[Vec2, ...]
+    quality: float = 0.0
+    altitude: Optional[float] = None
+    altitude_sigma: Optional[float] = None
+    vertical_speed: float = 0.0
+    turn_probability: Optional[float] = None
 
 
 @dataclass(frozen=True)
@@ -101,6 +122,61 @@ class RangeDopplerFrame:
 
 
 @dataclass(frozen=True)
+class RangeProfileFrame:
+    """Single-pulse video along the beam (see ``simulation.ascope``)."""
+
+    range_m: np.ndarray
+    power_db: np.ndarray  # above the mean thermal noise
+    threshold_db: np.ndarray  # nan where a CFAR window does not fit
+    noise_level_db: float  # noise plus jamming
+    azimuth: float
+    cfar: str  # "" for a fixed threshold
+
+
+@dataclass(frozen=True)
+class NetworkRadarFrame:
+    """Another radar of the network, as the one on display sees it on the map."""
+
+    index: int  # position in ``engine.network_engines``
+    name: str
+    position: Vec3
+    antenna_azimuth: float
+    scan_rate_rpm: float
+    range_m: float  # instrumented range
+    tracks: Tuple[Vec2, ...]  # its established tracks
+    strobes: Tuple[float, ...]  # bearings on jammers it currently reports [rad]
+
+
+@dataclass(frozen=True)
+class FusedTrackFrame:
+    fused_id: int
+    position: Vec2
+    velocity: Vec2
+    covariance: Tuple[Tuple[float, float], Tuple[float, float]]
+    sources: Tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class JammerFixFrame:
+    fix_id: int
+    position: Vec2
+    covariance: Tuple[Tuple[float, float], Tuple[float, float]]
+    sigma_m: float
+    ambiguous: bool
+    sources: Tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class NetworkFrame:
+    viewed: int  # index of the radar on display
+    names: Tuple[str, ...]  # every radar, in order
+    others: Tuple[NetworkRadarFrame, ...]
+    fused_tracks: Tuple[FusedTrackFrame, ...]
+    jammer_fixes: Tuple[JammerFixFrame, ...]
+    link_delay_ms: float
+
+
+@dataclass(frozen=True)
 class FrameState:
     time: float
     dt: float
@@ -109,10 +185,13 @@ class FrameState:
     tracks: Tuple[TrackFrame, ...]
     false_targets: Tuple[FalseTargetFrame, ...]
     events: Tuple[SimEvent, ...]
+    plots: Tuple[PlotFrame, ...] = ()  # every detection since the previous frame
     rd_map: Optional[RangeDopplerFrame] = None
+    range_profile: Optional[RangeProfileFrame] = None
     looks: int = 0
     detections: int = 0
     settings: dict = field(default_factory=dict)
+    network: Optional[NetworkFrame] = None
 
     def target(self, target_id: int) -> Optional[TargetFrame]:
         return next((t for t in self.targets if t.target_id == target_id), None)
@@ -125,8 +204,33 @@ def _vec(values) -> tuple:
     return tuple(float(v) for v in values)
 
 
-def build_frame(engine, dt: float, include_rd_map: bool = True) -> FrameState:
-    """Snapshot ``engine`` after a step (call from the thread that owns it)."""
+def _measured_position(radar_position, look) -> Vec3:
+    offset = enu_from_polar(
+        look.measured_range_m, look.measured_azimuth_rad, look.measured_elevation_rad
+    )
+    return _vec(radar_position + offset)
+
+
+def build_frame(
+    engine, dt: float, include_rd_map: bool = True, include_range_profile: bool = False
+) -> FrameState:
+    """
+    Snapshot ``engine`` after a step (call from the thread that owns it).
+
+    Several steps may run between two frames; the looks and detections made
+    in all of them are reported, and the engine's pending lists are emptied.
+
+    In a network the frame shows the radar chosen by ``engine.view_index``; the
+    other radars, the fused tracks and the jammer fixes are in ``network``.
+    """
+    leader = engine
+    if leader.peers:
+        members = leader.network_engines
+        engine = leader.viewed_engine
+        for member in members:
+            if member is not engine:  # nobody reads what the others collected
+                member.pending_looks.clear()
+                member.pending_plots.clear()
     radar = engine.radar
     radar_frame = RadarFrame(
         name=str(radar.radar_id),
@@ -147,18 +251,29 @@ def build_frame(engine, dt: float, include_rd_map: bool = True) -> FrameState:
         range_resolution_m=C_LIGHT * engine.compressed_pulse_width_s / 2.0,
     )
 
+    pending_looks = dict(engine.pending_looks)
+    plots = tuple(
+        PlotFrame(
+            time=float(look.time),
+            target_id=int(look.target_id),
+            position=_measured_position(radar.position, look),
+            range_m=float(look.measured_range_m),
+            azimuth=float(look.measured_azimuth_rad),
+            snr_db=float(look.snr_db),
+        )
+        for look in engine.pending_plots
+    )
+    engine.pending_looks.clear()
+    engine.pending_plots.clear()
+
     targets = []
     for target in engine.active_targets:
         geom = radar.calculate_target_geometry(target.position, target.velocity)
         look = engine._last_looks.get(target.target_id)
-        looked = bool(look is not None and look.illuminated and look.time == engine.current_time)
-        detected = bool(looked and look.is_detected)
-        measured = None
-        if detected:
-            offset = enu_from_polar(
-                look.measured_range_m, look.measured_azimuth_rad, look.measured_elevation_rad
-            )
-            measured = _vec(radar.position + offset)
+        recent = pending_looks.get(target.target_id)
+        looked = recent is not None
+        detected = recent is not None and bool(recent.is_detected)
+        measured = _measured_position(radar.position, recent) if recent is not None and detected else None
         targets.append(
             TargetFrame(
                 target_id=target.target_id,
@@ -182,11 +297,15 @@ def build_frame(engine, dt: float, include_rd_map: bool = True) -> FrameState:
                 last_look_detected=bool(look.is_detected) if look is not None else False,
                 last_look_time=float(look.time) if look is not None and look.illuminated else float("nan"),
                 measured_position=measured,
+                swerling_case=int(target.swerling_model.value),
+                turn_rate=float(target.turn_rate_rad_s),
                 masked=bool(look.terrain_masked) if look is not None else False,
                 jammer_active=bool(target.has_jammer and target.jammer_active and engine.ecm_active),
                 ecm_type=engine.effective_ecm_type(target) if target.has_jammer else "",
                 jammer_loss_db=float(look.jammer_loss_db) if look is not None else 0.0,
                 clutter_loss_db=float(look.surface_clutter_loss_db) if look is not None else 0.0,
+                waypoints=tuple(_vec(point) for point in target.waypoints[target.waypoint_index :]),
+                load_factor_g=float(target.load_factor_g),
             )
         )
 
@@ -205,6 +324,11 @@ def build_frame(engine, dt: float, include_rd_map: bool = True) -> FrameState:
                 misses=int(track.misses),
                 covariance=(_vec(covariance[0]), _vec(covariance[1])),
                 history=tuple(_vec(p) for p in track.history[-30:]),
+                quality=float(getattr(track, "quality", 0.0)),
+                altitude=getattr(track, "altitude_m", None),
+                altitude_sigma=getattr(track, "altitude_sigma_m", None),
+                vertical_speed=float(getattr(track, "vertical_speed_mps", 0.0)),
+                turn_probability=getattr(track, "turn_probability", None),
             )
         )
 
@@ -228,6 +352,21 @@ def build_frame(engine, dt: float, include_rd_map: bool = True) -> FrameState:
             blind_speeds_mps=tuple(float(v) for v in rdm.blind_speeds_mps),
         )
 
+    profile_frame = None
+    if include_range_profile:
+        from .ascope import range_profile
+
+        profile = range_profile(engine)
+        with np.errstate(divide="ignore"):
+            profile_frame = RangeProfileFrame(
+                range_m=profile.range_m,
+                power_db=10.0 * np.log10(np.maximum(profile.power, 1e-6)),
+                threshold_db=10.0 * np.log10(profile.threshold),
+                noise_level_db=float(10.0 * np.log10(profile.noise_level)),
+                azimuth=profile.azimuth_rad,
+                cfar=profile.cfar,
+            )
+
     return FrameState(
         time=float(engine.current_time),
         dt=float(dt),
@@ -235,8 +374,10 @@ def build_frame(engine, dt: float, include_rd_map: bool = True) -> FrameState:
         targets=tuple(targets),
         tracks=tuple(tracks),
         false_targets=false_targets,
-        events=tuple(engine.events),
+        events=tuple(leader.events),
+        plots=plots,
         rd_map=rd_frame,
+        range_profile=profile_frame,
         looks=int(engine.log.total_opportunities),
         detections=int(engine.log.total_detections),
         settings={
@@ -250,4 +391,71 @@ def build_frame(engine, dt: float, include_rd_map: bool = True) -> FrameState:
             "cfar_loss_db": float(engine.cfar_loss_db),
             "pfa": float(engine.probability_false_alarm),
         },
+        network=_network_frame(leader, engine) if leader.peers else None,
+    )
+
+
+def _covariance_2x2(matrix) -> Tuple[Tuple[float, float], Tuple[float, float]]:
+    block = np.asarray(matrix, dtype=float)[:2, :2]
+    block = np.where(np.isfinite(block), block, 0.0)
+    return (_vec(block[0]), _vec(block[1]))
+
+
+def _network_frame(leader, viewed) -> NetworkFrame:
+    members = leader.network_engines
+    now = leader.current_time
+    held = leader.network.nodes if leader.network is not None else {}
+    others = []
+    for index, member in enumerate(members):
+        if member is viewed:
+            continue
+        radar = member.radar
+        node = held.get(radar.radar_id)
+        strobes = () if node is None else tuple(
+            float(strobe.bearing_rad)
+            for strobe in node.strobes
+            if 0.0 <= now - strobe.timestamp <= leader.network.max_strobe_age_s
+        )
+        others.append(
+            NetworkRadarFrame(
+                index=index,
+                name=str(radar.radar_id),
+                position=_vec(radar.position),
+                antenna_azimuth=float(radar.antenna_azimuth),
+                scan_rate_rpm=float(radar.scan_rate_rpm),
+                range_m=float(radar.instrumented_range_m),
+                tracks=tuple(
+                    _vec(track.position) for track in member.track_manager.get_confirmed_tracks()
+                )
+                if member.track_manager is not None
+                else (),
+                strobes=strobes,
+            )
+        )
+    return NetworkFrame(
+        viewed=members.index(viewed),
+        names=tuple(str(member.radar.radar_id) for member in members),
+        others=tuple(others),
+        fused_tracks=tuple(
+            FusedTrackFrame(
+                fused_id=int(track.fused_id),
+                position=_vec(track.state[:2]),
+                velocity=_vec(track.state[2:4]),
+                covariance=_covariance_2x2(track.covariance),
+                sources=tuple(track.source_nodes),
+            )
+            for track in leader.fused_tracks
+        ),
+        jammer_fixes=tuple(
+            JammerFixFrame(
+                fix_id=int(fix.fix_id),
+                position=_vec(fix.position),
+                covariance=_covariance_2x2(fix.covariance),
+                sigma_m=float(fix.sigma_m) if np.isfinite(fix.sigma_m) else float("inf"),
+                ambiguous=bool(fix.ambiguous),
+                sources=tuple(fix.node_ids),
+            )
+            for fix in leader.jammer_fixes
+        ),
+        link_delay_ms=float(leader.network.latency.delay_s * 1000.0) if leader.network else 0.0,
     )
