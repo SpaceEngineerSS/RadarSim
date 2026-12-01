@@ -69,9 +69,9 @@ from .objects import Radar, SimulationState, Target
 @dataclass
 class DetectionResult:
     """
-    Detection result for a single target at a point in time.
-
-    Contains both truth (ground truth) and measured (with noise) data.
+    One dwell on one object: where the object was, what the radar measured if
+    it detected it, and every term that went into the signal-to-interference
+    ratio. ``to_dict`` gives the row written by ``radarsim --out``.
     """
 
     target_id: int
@@ -353,11 +353,15 @@ def _is_water(terrain_type: str) -> bool:
 
 class SimulationEngine:
     """
-    Main simulation engine - the heartbeat of the radar simulation.
+    One radar, the objects it looks at, and simulated time.
 
-    Orchestrates time evolution, physics calculations, and detection logic.
+    ``step`` advances the scene by ``dt``: the objects move, the beam turns, and
+    every object the beam swept in the step gets one dwell (``evaluate_look``),
+    whose detections go to the tracker. ``run`` repeats that for a duration.
+    The looks are kept in ``log``, the tracks in ``tracks``, and what happened
+    in ``event_log``. With a ``seed`` a run can be repeated exactly.
 
-    Reference: Skolnik, "Radar Handbook", 3rd Ed.
+    Other radars watching the same scene are added with ``add_peer``.
     """
 
     def __init__(
@@ -862,18 +866,16 @@ class SimulationEngine:
         mti_order: int = 0,
     ) -> None:
         """
-        Enable or disable signal-level pulse-Doppler processing.
+        Switch the coherent pulse-Doppler processor on or off.
 
-        When enabled, generates a true Range-Doppler map from coherent
-        pulse train processing instead of parametric detection only.
+        When on, every step also makes a range-Doppler map from the pulses of
+        one coherent interval. The detection decision does not depend on it.
 
         Args:
-            enabled: Enable pulse-Doppler processing
-            n_pulses: Pulses per CPI (slow-time dimension)
-            prf_hz: Pulse repetition frequency [Hz] (None = the radar's PRF)
-            mti_order: MTI canceller order (0=off, 1=2-pulse, 2=3-pulse)
-
-        Reference: Richards (2005), "Fundamentals of Radar Signal Processing"
+            enabled: Whether the map is computed
+            n_pulses: Pulses in the coherent interval
+            prf_hz: Pulse repetition frequency in Hz; the radar's own if not given
+            mti_order: Delays of the canceller ahead of the Doppler transform (0: none)
         """
         if prf_hz is None:
             prf_hz = self.radar.prf_hz

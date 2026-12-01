@@ -134,12 +134,16 @@ _FRAME = np.dtype(
 _NAN = float("nan")
 
 
+class RecordingUnavailable(RuntimeError):
+    """h5py is not installed."""
+
+
 def _h5py():
     try:
         import h5py
     except ImportError as exc:  # optional dependency
-        raise RuntimeError(
-            "Recordings need the h5py package: pip install radarsim[recording]"
+        raise RecordingUnavailable(
+            "Recordings need the h5py package: pip install 'radarsim[recording]'"
         ) from exc
     return h5py
 

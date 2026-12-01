@@ -1,4 +1,4 @@
-<p align="center"><img src="docs/assets/logo.svg" width="72" alt=""></p>
+<p align="center"><img src="https://raw.githubusercontent.com/SpaceEngineerSS/RadarSim/main/docs/assets/logo.svg" width="72" alt=""></p>
 
 # RadarSim
 
@@ -8,7 +8,7 @@ fighter first seen, how far does a jammer push that out, why does the track
 break in a hard turn, what do the horizon and sea clutter leave of a missile at
 5 m, and where is the jammer that two radars can only see as a strobe.
 
-![PPI with two fighters, a decoy and a chaff cloud](docs/assets/screens/ppi.png)
+![The PPI of the escort jamming scenario: two fighters, one behind its own noise, a decoy and a chaff cloud](https://raw.githubusercontent.com/SpaceEngineerSS/RadarSim/main/docs/assets/screens/demo.gif)
 
 **Documentation:** <https://spaceengineerss.github.io/RadarSim/>
 
@@ -48,12 +48,12 @@ tests. What the program leaves out is
 
 <table>
 <tr>
-<td><img src="docs/assets/screens/coverage.png" alt="Coverage curve"></td>
-<td><img src="docs/assets/screens/rhi.png" alt="RHI with a ridge"></td>
+<td><img src="https://raw.githubusercontent.com/SpaceEngineerSS/RadarSim/main/docs/assets/screens/coverage.png" alt="Coverage curve"></td>
+<td><img src="https://raw.githubusercontent.com/SpaceEngineerSS/RadarSim/main/docs/assets/screens/rhi.png" alt="RHI with a ridge"></td>
 </tr>
 <tr>
-<td><img src="docs/assets/screens/ppi_naval.png" alt="Sea-skimming missiles in sea clutter"></td>
-<td><img src="docs/assets/screens/network.png" alt="A jammer located by two radars"></td>
+<td><img src="https://raw.githubusercontent.com/SpaceEngineerSS/RadarSim/main/docs/assets/screens/ppi_naval.png" alt="Sea-skimming missiles in sea clutter"></td>
+<td><img src="https://raw.githubusercontent.com/SpaceEngineerSS/RadarSim/main/docs/assets/screens/network.png" alt="A jammer located by two radars"></td>
 </tr>
 </table>
 
@@ -158,12 +158,12 @@ pip install -e ".[gui,dev,docs]"
 pytest && ruff check . && mypy radarsim
 ```
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) and the
+See [CONTRIBUTING.md](https://github.com/SpaceEngineerSS/RadarSim/blob/main/CONTRIBUTING.md) and the
 [development notes](https://spaceengineerss.github.io/RadarSim/development/).
 
 ## Licence and citation
 
-MIT, see [LICENSE](LICENSE). The bundled IBM Plex fonts are under the SIL Open
+MIT, see [LICENSE](https://github.com/SpaceEngineerSS/RadarSim/blob/main/LICENSE). The bundled IBM Plex fonts are under the SIL Open
 Font Licence. If RadarSim contributes to published work, please cite it with
-[CITATION.cff](CITATION.cff) and give the version, the scenario file and the
+[CITATION.cff](https://github.com/SpaceEngineerSS/RadarSim/blob/main/CITATION.cff) and give the version, the scenario file and the
 seed.

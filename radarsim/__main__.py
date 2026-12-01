@@ -29,13 +29,19 @@ def main(argv: list[str] | None = None) -> int:
     if args.headless:
         if args.scenario is None:
             parser.error("--headless needs a scenario file")
-        return run_headless(
-            args.scenario,
-            duration_s=args.duration,
-            seed=args.seed,
-            out_path=args.out,
-            record_path=args.record,
-        )
+        from radarsim.io.recording import RecordingUnavailable
+
+        try:
+            return run_headless(
+                args.scenario,
+                duration_s=args.duration,
+                seed=args.seed,
+                out_path=args.out,
+                record_path=args.record,
+            )
+        except RecordingUnavailable as exc:
+            print(exc, file=sys.stderr)
+            return 1
 
     try:
         from radarsim.ui.main_window import MainWindow, ensure_application

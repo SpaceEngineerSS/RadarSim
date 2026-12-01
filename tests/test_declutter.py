@@ -1,8 +1,11 @@
 """Label placement: no overlaps while room is left, and no jumping about."""
 
 import numpy as np
+import pytest
 
-from radarsim.ui.views.declutter import (
+pytest.importorskip("PySide6")
+
+from radarsim.ui.views.declutter import (  # noqa: E402
     POSITIONS,
     guide_line,
     label_rect,

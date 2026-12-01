@@ -18,6 +18,9 @@ from radarsim.io.scenario_loader import ScenarioLoader, builtin_scenarios, resol
 ROOT = Path(__file__).resolve().parent.parent
 DOCS = ROOT / "docs"
 
+# The source archive on PyPI carries the tests without the documentation.
+pytestmark = pytest.mark.skipif(not DOCS.is_dir(), reason="the documentation is not part of this copy")
+
 
 def _blocks(path: Path, language: str):
     text = path.read_text(encoding="utf-8")
@@ -166,3 +169,19 @@ def test_worked_example_prints_what_the_page_says(tmp_path, monkeypatch, capsys)
     printed = capsys.readouterr().out.strip().split("\n")
     quoted = [line for block in _blocks(page, "text") for line in block.strip().split("\n")]
     assert printed == quoted
+
+
+def test_formulas_are_well_formed():
+    tool = ROOT / "tools" / "check_formulas.py"
+    if not tool.exists():
+        pytest.skip("the tools are not part of this copy")
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("check_formulas", tool)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    for page in DOCS.rglob("*.md"):
+        assert module.problems(page.read_text(encoding="utf-8")) == [], page.name
+    # The check itself has to notice a slip.
+    assert module.problems(r"\( \frac{a}{b \)") != []
+    assert module.problems(r"\[ \left( x \]") != []

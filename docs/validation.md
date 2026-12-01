@@ -96,4 +96,5 @@ The figures and the screenshots of this documentation are made by
 ```bash
 python tools/make_figures.py          # docs/assets/figures
 python tools/capture_screenshots.py   # docs/assets/screens
+python tools/capture_demo.py          # the animation of the README
 ```

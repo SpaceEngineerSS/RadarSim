@@ -12,14 +12,21 @@ pip install -e ".[gui,dev,docs]"
 ## Checks
 
 ```bash
-pytest                                   # tests (QT_QPA_PLATFORM=offscreen on headless machines)
+pytest                                   # tests; the interface runs off screen
 pytest --cov=radarsim                    # with coverage of the core package
 ruff check .                             # lint
 mypy radarsim                            # types
 python tools/i18n_check.py tr            # untranslated interface strings
+python tools/check_formulas.py           # formulas MathJax would not typeset
+python tools/check_version.py            # one version number everywhere
 python benchmarks/engine_benchmark.py    # step and frame cost per scenario
 mkdocs serve                             # documentation at http://127.0.0.1:8000
 ```
+
+The interface tests set `QT_QPA_PLATFORM=offscreen` themselves and keep their
+settings in a temporary folder, so they neither open windows nor touch your own
+RadarSim settings. Should a Qt build crash while the interpreter shuts down
+after the tests have passed, `RADARSIM_TEST_EXIT=hard` skips that shutdown.
 
 ## Layout
 
@@ -39,6 +46,8 @@ tools/          figure, screenshot, translation and release helpers
 examples/       runnable API examples
 benchmarks/     performance scripts
 ```
+
+![How the packages fit together](assets/architecture.svg)
 
 Physics, signal, tracking, simulation and io never import Qt; the interface talks to
 the engine only through `ui/controller.py` and receives immutable `FrameState`

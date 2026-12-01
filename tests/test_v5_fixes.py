@@ -226,6 +226,7 @@ def test_reset_keeps_the_jammers_switched_on():
 
 
 def test_replay_places_a_late_target_by_its_own_time_column(tmp_path):
+    pytest.importorskip("h5py")
     from radarsim.io.replay_loader import ReplayLoader
 
     from .v1_recording import write_v1_recording

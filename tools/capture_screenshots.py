@@ -91,7 +91,12 @@ def main() -> int:
             spin(app, 3.0 if drawer == 1 else 1.2)
             suffix = "" if language == "en" else f"_{language}"
             window.grab().save(str(OUT / f"{name}{suffix}.png"))
-            print(f"wrote {name}{suffix}.png")
+            print(f"wrote {name}{suffix}.png", flush=True)
+            if window.controller.dirty:
+                # The editor shot changed the scene; reloading drops the change,
+                # or closing would stop at the question about unsaved changes.
+                window.controller.load_scenario(resolve_scenario(scenario))
+                spin(app, 0.3)
             window.close()
             app.processEvents()
     finally:

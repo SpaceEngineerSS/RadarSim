@@ -49,7 +49,7 @@ simulation ([Validation](validation.md)). What is left out is on
 | learn the window, the scopes and the keys | [The interface](interface.md) |
 | see what each built-in scenario shows | [Built-in scenarios](scenarios.md) |
 | write your own scenario | [Writing scenarios](scenario-format.md) |
-| run batches without the interface or use the library | [Command line and Python](headless.md) |
+| run batches without the interface or use the library | [Command line and Python](headless.md), [Python reference](api.md) |
 | check an equation | [Models](models/detection.md) |
 | know whether it is the right tool for your question | [What RadarSim does not do](limitations.md) |
 

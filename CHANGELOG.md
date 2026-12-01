@@ -27,7 +27,12 @@ codes) are either connected or gone. Results differ from 4.0 for most scenarios;
 - Recordings are format 2 (HDF5 tables of what the displays were shown). Format 1
   files of 4.x still open; they can no longer be written.
 - `h5py` is an optional dependency: `pip install "radarsim[recording]"` (the
-  `gui` extra includes it).
+  `gui` extra includes it). Without it, recording and replay raise
+  `RecordingUnavailable` with that advice; everything else works.
+- The jammer techniques "Chaff" and "Decoy" of the settings panel are removed.
+  They produced random clouds and a scaled copy of the target without a model
+  behind them. Chaff and decoys are objects of the scenario (`ecm.chaff_clouds`,
+  `ecm.decoys`).
 - Removed from the library: `radarsim.simulation.recorder`, `AdvancedSARISAR`
   (now `SarProcessor`, `rda_vectorized` is `range_doppler_focus`), the omega-k
   and chirp-scaling stubs, `RadarWaveforms` and `WaveformType` (use
@@ -111,12 +116,25 @@ codes) are either connected or gone. Results differ from 4.0 for most scenarios;
   the thread ran on; number fields were blank under the style sheet; R restarted
   without asking; wheel changed settings while scrolling.
 
+### Documentation
+
+- Every page rewritten for this version. New pages: radar networks, imaging,
+  a detection range worked by hand, output file formats, a Python reference
+  made from the docstrings, what the program does not do, troubleshooting,
+  citing.
+- The Python examples of the documentation are run by the test suite and the
+  console output it quotes is compared with the program's.
+
 ### Tooling
 
 - `radarsim --headless ... --record FILE.h5`; reports and headless output cover
   radar networks.
 - Tests: closed forms for Pd, property-based tests, schema, reports, recordings;
   coverage of the core package is measured in CI with a floor of 85 %.
+- CI also tests the plain installation, without Qt and without `h5py`, and the
+  source archive; it runs weekly as well as on every push.
+- Releases are uploaded to PyPI by trusted publishing, and the release files
+  carry build provenance attestations. The documentation site follows `main`.
 
 ### Migrating from 4.x
 

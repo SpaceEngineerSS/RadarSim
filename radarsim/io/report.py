@@ -15,6 +15,11 @@ import numpy as np
 
 
 def build_report(engine, scenario_name: str = "") -> Dict[str, Any]:
+    """
+    Summary of what ``engine`` has simulated so far, as a mapping ready for JSON:
+    looks, detections and first detection per object, the tracks as they are
+    now, the event log and, with several radars, the fused picture.
+    """
     looks: Dict[int, list] = {}
     for result in engine.log.detection_history:
         looks.setdefault(result.target_id, []).append(result)
@@ -95,6 +100,7 @@ def network_report(engine) -> Dict[str, Any]:
 
 
 def write_report(report: Dict[str, Any], path: str) -> None:
+    """Write a report as JSON, or as two CSV tables when ``path`` ends in ``.csv``."""
     if not path.lower().endswith(".csv"):
         with open(path, "w", encoding="utf-8") as f:
             json.dump(report, f, indent=2)

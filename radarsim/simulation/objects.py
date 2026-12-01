@@ -266,11 +266,13 @@ def route_step(
 
 class Target:
     """
-    Radar target with 3D kinematics and RCS model.
+    An object the radar can see: an aircraft, a missile, a ship, a chaff cloud
+    or a decoy.
 
-    Supports Constant Velocity (CV) and Constant Acceleration (CA) models.
-
-    Reference: Bar-Shalom, Y. (2001). "Estimation with Applications to Tracking"
+    It has a position and a velocity in ENU, a motion model (constant
+    velocity, constant acceleration, a constant turn or a route of waypoints),
+    a radar cross-section with a Swerling fluctuation model, and optionally a
+    jammer.
     """
 
     def __init__(
@@ -594,9 +596,12 @@ class Target:
 
 class Radar:
     """
-    Radar system with position and orientation.
+    A radar: transmitter, antenna, receiver and scan, at a position that may move.
 
-    Can be stationary or mobile (e.g., airborne radar).
+    The constructor takes SI units, with angles of the antenna in degrees as
+    their names say. Quantities that follow from the parameters (wavelength,
+    unambiguous range, revisit period) are properties, so changing a parameter
+    changes them.
     """
 
     def __init__(

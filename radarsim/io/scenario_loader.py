@@ -1,26 +1,15 @@
 """
-Scenario Loader
+Scenario files (YAML or JSON) into a configured ``SimulationEngine``.
 
-Parses RadarSim scenario files (YAML or JSON) into typed configuration objects
-and builds a fully configured ``SimulationEngine``.
+    engine = ScenarioLoader(resolve_scenario("escort_jamming")).create_simulation_engine()
 
-Every key a scenario may contain is listed in ``radarsim.io.scenario_schema``; keys
-outside the schema are reported in ``ScenarioLoader.warnings`` (with a "did you
-mean" hint) instead of being dropped silently. Supported elements:
-
-    - Radar: waveform, receiver, antenna, scan pattern (circular/sector/stare)
-    - Targets: kinematics (CV, CA, coordinated turn), Swerling model, jammers,
-      deployment time
-    - Expendables: chaff clouds and decoys deployed during the run
-    - Environment: atmosphere, rain, sea/land clutter, clutter sectors, terrain
-    - Processing: Pfa, pulse integration, CFAR, MTI, monopulse, frequency agility
+Every key a scenario may contain is listed in ``radarsim.io.scenario_schema``.
+A key outside the schema is reported in ``ScenarioLoader.warnings``, with a
+suggestion when it looks like a typo, and a value a model cannot use raises
+``ValueError`` with the name of the key.
 
 Coordinates are ENU (x East, y North, z Up) in metres; azimuths run clockwise
 from North.
-
-Usage:
-    loader = ScenarioLoader("scenarios/escort_jamming.yaml")
-    engine = loader.create_simulation_engine()
 """
 
 import os

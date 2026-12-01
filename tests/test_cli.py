@@ -4,6 +4,8 @@ import csv
 import io
 from pathlib import Path
 
+import pytest
+
 from radarsim.__main__ import main
 from radarsim.cli import run_headless
 
@@ -42,6 +44,7 @@ def test_version_flag_prints_package_version(capsys):
 
 
 def test_headless_run_records_for_replay(tmp_path):
+    pytest.importorskip("h5py")
     from radarsim.io.recording import Recording
 
     path = tmp_path / "run.h5"
@@ -58,6 +61,7 @@ def test_headless_run_records_for_replay(tmp_path):
 
 
 def test_main_takes_the_record_option(tmp_path, capsys):
+    pytest.importorskip("h5py")
     path = tmp_path / "main.h5"
     assert main(["--headless", "basic_tracking", "--duration", "3", "--record", str(path)]) == 0
     assert path.exists() and "recorded" in capsys.readouterr().out

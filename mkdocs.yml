@@ -36,6 +36,22 @@ theme:
   icon:
     repo: material/source-repository
 
+plugins:
+  - search
+  - mkdocstrings:
+      handlers:
+        python:
+          options:
+            docstring_style: google
+            show_source: false
+            show_root_heading: true
+            show_root_full_path: false
+            heading_level: 3
+            members_order: source
+            show_signature_annotations: false
+            separate_signature: true
+            filters: ["!^_"]
+
 extra_css:
   - stylesheets/radarsim.css
 
@@ -67,6 +83,7 @@ nav:
       - Built-in scenarios: scenarios.md
       - Writing scenarios: scenario-format.md
       - Command line and Python: headless.md
+      - Python reference: api.md
       - Output files: formats.md
       - Troubleshooting: troubleshooting.md
   - Models:

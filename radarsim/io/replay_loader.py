@@ -27,7 +27,6 @@ import json
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple, Union
 
-import h5py
 import numpy as np
 
 from radarsim.physics.geometry import polar_from_enu
@@ -130,7 +129,7 @@ class ReplayLoader:
             ValueError: If file format is invalid
         """
         self.filepath = filepath
-        self._file: Optional[h5py.File] = None
+        self._file: Any = None
         self._timestamps: Optional[np.ndarray] = None
         self._target_data: Dict[
             Union[int, str], Dict[str, Any]
@@ -145,7 +144,9 @@ class ReplayLoader:
     def _open_file(self) -> None:
         """Open and validate HDF5 file."""
         try:
-            self._file = h5py.File(self.filepath, "r")
+            from .recording import _h5py
+
+            self._file = _h5py().File(self.filepath, "r")
         except OSError as e:
             raise FileNotFoundError(f"Cannot open file: {self.filepath}") from e
 

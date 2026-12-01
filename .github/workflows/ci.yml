@@ -6,42 +6,51 @@ on:
   pull_request:
     branches: [main]
   workflow_call:
+  schedule:
+    # Mondays: catches a new release of a dependency that breaks something.
+    - cron: "17 4 * * 1"
 
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   lint:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: "3.11"
+          python-version: "3.12"
           cache: pip
       - run: python -m pip install -e ".[dev]"
       - run: python -m ruff check .
-      - run: python -m mypy radarsim --exclude radarsim/ui
+      - run: python -m mypy radarsim
       - run: python -m bandit -q -r radarsim -ll
       - run: python tools/i18n_check.py tr
 
   test:
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest]
-        python-version: ["3.9", "3.10", "3.11", "3.12"]
+        python-version: ["3.10", "3.11", "3.12", "3.13"]
         include:
           - os: windows-latest
-            python-version: "3.11"
+            python-version: "3.12"
           - os: macos-latest
-            python-version: "3.11"
+            python-version: "3.12"
     env:
       QT_QPA_PLATFORM: offscreen
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ matrix.python-version }}
           cache: pip
@@ -51,32 +60,94 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libgl1 libegl1 libxkbcommon-x11-0 libxcb-cursor0 libfontconfig1
       - run: python -m pip install -e ".[gui,dev]"
-      - run: python -m pytest
-
-  wheel:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - name: Tests
+        if: ${{ !(matrix.os == 'ubuntu-latest' && matrix.python-version == '3.12') }}
+        run: python -m pytest
+      - name: Tests with coverage of the core package
+        if: ${{ matrix.os == 'ubuntu-latest' && matrix.python-version == '3.12' }}
+        run: python -m pytest --cov=radarsim --cov-report=term --cov-report=xml
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ matrix.os == 'ubuntu-latest' && matrix.python-version == '3.12' }}
         with:
-          python-version: "3.11"
-      - run: python -m pip install build
-      - run: python -m build
-      - name: Install the wheel outside the source tree
+          name: coverage
+          path: coverage.xml
+
+  library-only:
+    # The plain package: no Qt and no h5py. The library and the command line
+    # have to work, and what needs an extra has to say which.
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: python -m pip install . pytest pytest-timeout hypothesis
+      - name: Neither extra is installed
         run: |
-          python -m venv /tmp/wheel-env
-          /tmp/wheel-env/bin/pip install dist/*.whl
-          cd /tmp
-          /tmp/wheel-env/bin/radarsim --list
-          /tmp/wheel-env/bin/radarsim --headless f16_vs_sa6 --duration 30 --seed 1
+          python - <<'EOF'
+          import importlib.util
+          assert importlib.util.find_spec("PySide6") is None
+          assert importlib.util.find_spec("h5py") is None
+          EOF
+      - name: Command line
+        run: |
+          cd "$RUNNER_TEMP"
+          radarsim --version
+          radarsim --list
+          radarsim --headless naval_battlegroup --seed 3 --out looks.csv
+          radarsim --headless radar_network --duration 30 --seed 3
+      - name: What needs an extra says so
+        run: |
+          cd "$RUNNER_TEMP"
+          ! radarsim --headless basic_tracking --duration 5 --record run.h5 2> message.txt
+          grep -q "radarsim\[recording\]" message.txt
+          ! radarsim 2> message.txt
+          grep -q "radarsim\[gui\]" message.txt
+      - name: Tests (those of the interface and of recordings skip themselves)
+        run: python -m pytest
+
+  package:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - run: python -m pip install build twine
+      - run: python -m build
+      - run: python -m twine check --strict dist/*
+      - name: The wheel, installed outside the source tree
+        run: |
+          python -m venv "$RUNNER_TEMP/wheel-env"
+          "$RUNNER_TEMP/wheel-env/bin/pip" install dist/*.whl
+          cd "$RUNNER_TEMP"
+          wheel-env/bin/radarsim --list
+          wheel-env/bin/radarsim --headless escort_jamming --duration 30 --seed 1
+      - name: The source archive, built and installed
+        run: |
+          python -m venv "$RUNNER_TEMP/sdist-env"
+          "$RUNNER_TEMP/sdist-env/bin/pip" install dist/*.tar.gz
+          cd "$RUNNER_TEMP"
+          sdist-env/bin/radarsim --list
+          sdist-env/bin/radarsim --headless basic_tracking --duration 30 --seed 1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: python-package
+          path: dist/*
 
   docs:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: "3.11"
+          python-version: "3.12"
           cache: pip
       - run: python -m pip install -e ".[docs]"
+      - run: python tools/check_formulas.py
+      - run: python tools/check_version.py
       - run: python -m mkdocs build --strict

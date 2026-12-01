@@ -416,16 +416,14 @@ def calculate_doppler_shift(
     radar_vel: np.ndarray = None,
 ) -> float:
     """
-    Calculate Doppler shift for a target.
-
-    fd = -2 * Vr / λ
+    Doppler shift of a target's echo, fd = -2 vr / lambda.
 
     Args:
         radar: Radar system parameters
-        target_pos: Target position [x, y, z] [m]
-        target_vel: Target velocity [vx, vy, vz] [m/s]
-        radar_pos: Radar position [x, y, z] [m] (default: origin)
-        radar_vel: Radar velocity [vx, vy, vz] [m/s] (default: stationary)
+        target_pos: Target position (x, y, z) in metres
+        target_vel: Target velocity (vx, vy, vz) in m/s
+        radar_pos: Radar position (x, y, z) in metres; the origin if not given
+        radar_vel: Radar velocity (vx, vy, vz) in m/s; at rest if not given
 
     Returns:
         Doppler shift [Hz] (negative = target receding, positive = approaching)

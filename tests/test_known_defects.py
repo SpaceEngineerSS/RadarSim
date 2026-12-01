@@ -81,6 +81,7 @@ targets:
 
 
 def test_replay_accepts_non_integer_target_ids(tmp_path):
+    pytest.importorskip("h5py")
     from radarsim.io.replay_loader import ReplayLoader
 
     from .v1_recording import write_v1_recording
