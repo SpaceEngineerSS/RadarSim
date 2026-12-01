@@ -61,12 +61,13 @@ from radarsim.physics.rain import ITU_R_P838
 from radarsim.physics.rcs import SwerlingModel
 from radarsim.physics.terrain import TerrainMap
 from radarsim.signal.pulse_doppler import PulseDopplerProcessor, RangeDopplerMap
+from radarsim.signal.waveforms import code_length, doppler_mismatch
 from radarsim.tracking import Plot, TrackManager
 from radarsim.tracking.monopulse import MonopulseEstimator
 
 from .events import JAMMED_LOSS_DB, EventKind, SimEvent
 from .network_manager import FusedTrack, JammerFix, NetworkManager, NetworkTrack, StrobeReport
-from .objects import MotionModel, Radar, SimulationState, Target
+from .objects import Radar, SimulationState, Target
 
 
 @dataclass
@@ -107,6 +108,7 @@ class DetectionResult:
     elevation_pattern_loss_db: float = 0.0
     propagation_factor_db: float = 0.0  # Multipath, 40 log10(F)
     eclipsing_loss_db: float = 0.0
+    doppler_mismatch_loss_db: float = 0.0  # phase codes only
     mti_response_db: float = 0.0
     range_sigma_m: float = float("nan")  # 1-sigma accuracy of this measurement
     azimuth_sigma_rad: float = float("nan")
@@ -150,6 +152,7 @@ class DetectionResult:
             "elevation_pattern_loss_db": self.elevation_pattern_loss_db,
             "propagation_factor_db": self.propagation_factor_db,
             "eclipsing_loss_db": self.eclipsing_loss_db,
+            "doppler_mismatch_loss_db": self.doppler_mismatch_loss_db,
             "mti_response_db": self.mti_response_db,
             "atmospheric_loss_db": self.atmospheric_loss_db,
             "rain_attenuation_db": self.rain_attenuation_db,
@@ -516,7 +519,7 @@ class SimulationEngine:
         self.false_targets: List[FalseTarget] = []
         self._next_false_id = 1000  # IDs start at 1000 to distinguish from real targets
 
-        # ═══ PERFORMANCE: Hard limit to prevent freezing ═══
+        # Performance: hard limit to prevent freezing
         self.MAX_FALSE_TARGETS = 20  # Never exceed this count
 
         # ECM state
@@ -528,7 +531,7 @@ class SimulationEngine:
         self._ecm_simulator = ECMSimulator(radar_wavelength=radar.wavelength)
         self._drfm_jammers: Dict[int, DRFMJammer] = {}
 
-        # ═══ TRACK-WHILE-SCAN (TWS) ═══
+        # Track-while-scan (tws)
         # Last full evaluation per target, reused between beam passes
         self._last_looks: Dict[int, DetectionResult] = {}
 
@@ -563,13 +566,6 @@ class SimulationEngine:
         self.strobes: List[StrobeReport] = []  # bearings measured this step
         self.view_index = 0  # which radar of the network the displays show
         self._located_jammers: set = set()
-
-        # ═══ ADVANCED MODULE STATE (LPI & Fusion) ═══
-        # These are set by the GUI via SimulationThread.set_lpi_mode() / set_fusion_mode()
-        self.lpi_enabled = False
-        self.lpi_technique = "FHSS"  # 'FHSS', 'DSSS', 'Costas'
-        self.fusion_enabled = False
-        self.fusion_method = "covariance_intersection"
 
         # Clutter, MTI, and ECCM state
         # Clutter: Adds environmental noise (ground/sea clutter)
@@ -633,7 +629,7 @@ class SimulationEngine:
         self._pd_mti_order = 0  # MTI canceller order
         self._pd_n_pulses = 64  # Coherent pulses per CPI
         self._pd_prf_hz = radar.prf_hz
-        self._pd_key: Tuple[float, ...] = ()
+        self._pd_key: Tuple[Any, ...] = ()
         # Looks and plots made since the last frame was built (see frame.build_frame)
         self.pending_looks: Dict[int, DetectionResult] = {}
         self.pending_plots: collections.deque[DetectionResult] = collections.deque(
@@ -694,6 +690,14 @@ class SimulationEngine:
             problems.append("integration_mode must be 'noncoherent' or 'binary'")
         if self.radar.pulse_width_s * self.radar.prf_hz >= 1.0:
             problems.append("The pulse is longer than the pulse repetition interval")
+        if self.radar.modulation != "lfm":
+            try:
+                code_length(
+                    self.radar.modulation,
+                    self.radar.pulse_width_s * self.radar.receiver_bandwidth_hz,
+                )
+            except ValueError as exc:
+                problems.append(str(exc)[0].upper() + str(exc)[1:])
         return problems
 
     def _oh1992_applicable(self, frequency_ghz: float, grazing_rad: float) -> bool:
@@ -885,15 +889,22 @@ class SimulationEngine:
                 frequency_hz=radar.frequency_hz,
                 mti_order=mti_order,
                 window_type="hamming",
+                modulation=radar.modulation,
             )
             self._rd_map = None
         else:
             self._pd_processor = None
             self._rd_map = None
 
-    def _pulse_doppler_key(self) -> Tuple[float, ...]:
+    def _pulse_doppler_key(self) -> Tuple[Any, ...]:
         radar = self.radar
-        return (radar.prf_hz, radar.pulse_width_s, radar.frequency_hz, radar.receiver_bandwidth_hz)
+        return (
+            radar.prf_hz,
+            radar.pulse_width_s,
+            radar.frequency_hz,
+            radar.receiver_bandwidth_hz,
+            radar.modulation,
+        )
 
     def _thermal_snr(self, look: DetectionResult) -> float:
         """Per-pulse SNR against thermal noise alone, on the beam axis, from a look."""
@@ -905,6 +916,8 @@ class SimulationEngine:
                 + look.jammer_loss_db
                 + look.receiver_clipping_loss_db
                 + look.beam_shape_loss_db
+                # The signal-level echo is mismatched again by its own Doppler.
+                + look.doppler_mismatch_loss_db
                 - look.mti_response_db
             )
             / 10.0
@@ -1131,13 +1144,13 @@ class SimulationEngine:
 
         ecm_type = self.effective_ecm_type(parent_target)
 
-        # ═══ CASE 1 & 2: NOISE TYPES ═══
+        # Case 1 & 2: noise types
         # Noise Barrage and Noise Spot don't create false targets
         # They create visual strobes only (handled by UI)
         if "noise" in ecm_type:
             return false_targets
 
-        # ═══ CASE 3: CHAFF CLOUD ═══
+        # Case 3: chaff cloud
         elif ecm_type == "chaff" or ecm_type == "chaff_cloud":
             # CHAFF: Deploy 3-5 slow-moving dipole clouds
             # Physics: Chaff falls slowly (wind drift ~5 m/s), RCS ~5-10 m²
@@ -1172,7 +1185,7 @@ class SimulationEngine:
                 self._next_false_id += 1
                 false_targets.append(false_target)
 
-        # ═══ CASE 4: DRFM REPEATER with RGPO ═══
+        # Case 4: drfm repeater with rgpo
         elif ecm_type == "drfm" or ecm_type == "drfm_repeater":
             jammer = self._drfm_jammers.get(parent_target.target_id)
             if jammer is None or not jammer.is_active:
@@ -1211,7 +1224,7 @@ class SimulationEngine:
             self._next_false_id += 1
             false_targets.append(false_target)
 
-        # ═══ CASE 5: DECOY ═══
+        # Case 5: decoy
         elif ecm_type == "decoy":
             # DECOY: Towed or expendable decoy (e.g., ALE-50)
             # Physics: High-RCS target that DIVERGES from main aircraft
@@ -1251,50 +1264,6 @@ class SimulationEngine:
             false_targets.append(false_target)
 
         return false_targets
-
-    def get_jamming_info(self, target: Target) -> dict:
-        """
-        Get jamming strobe parameters for UI visualization.
-
-        Returns strobe width and intensity based on ECM type:
-        - Noise Barrage: Wide strobe (+/- 15°)
-        - Noise Spot: Narrow strobe (+/- 2°), 10x intensity
-
-        Args:
-            target: Target with active jammer
-
-        Returns:
-            Dict with 'strobe_width_deg', 'intensity', 'ecm_type'
-        """
-        if not target.jammer_active or not self.ecm_active:
-            return {"active": False}
-
-        ecm_type = self.effective_ecm_type(target)
-
-        if ecm_type == "noise_barrage" or ecm_type == "noise":
-            return {
-                "active": True,
-                "ecm_type": "noise_barrage",
-                "strobe_width_deg": 30.0,  # Wide +/- 15°
-                "intensity": 0.6,
-                "is_noise_type": True,
-            }
-        elif ecm_type == "noise_spot":
-            return {
-                "active": True,
-                "ecm_type": "noise_spot",
-                "strobe_width_deg": 4.0,  # Narrow +/- 2°
-                "intensity": 1.0,  # 10x power density = max intensity
-                "is_noise_type": True,
-            }
-        else:
-            # DRFM, Chaff, Decoy - no noise strobe, show false targets instead
-            return {
-                "active": True,
-                "ecm_type": ecm_type,
-                "is_noise_type": False,
-                "false_target_count": len(self.false_targets),
-            }
 
     def _beam_swept(self, azimuth_rad: float) -> bool:
         """
@@ -1687,10 +1656,20 @@ class SimulationEngine:
                 reflected_pattern=(np.sqrt(reflected_gain) / direct_field) if direct_field > 0.0 else 0.0,
             )
             propagation_factor_db = 40.0 * np.log10(max(factor, 1e-6))
+        # A phase code is matched at zero Doppler only; an LFM pulse tolerates
+        # the shift (its peak moves in range).
+        mismatch = 1.0
+        if radar.modulation != "lfm":
+            mismatch = float(
+                doppler_mismatch(
+                    2.0 * geom["radial_velocity_mps"] / radar.wavelength, radar.pulse_width_s
+                )
+            )
         echo_factor = (
             elevation_gain**2
             * azimuth_gain
             * eclipse**2
+            * mismatch**2
             * 10.0 ** (propagation_factor_db / 10.0)
         )
         if beyond_instrumented:
@@ -1943,6 +1922,7 @@ class SimulationEngine:
             elevation_pattern_loss_db=-20.0 * np.log10(max(elevation_gain, 1e-12)),
             propagation_factor_db=propagation_factor_db,
             eclipsing_loss_db=-20.0 * np.log10(max(eclipse, 1e-12)),
+            doppler_mismatch_loss_db=-20.0 * np.log10(max(mismatch, 1e-12)),
             mti_response_db=mti_response_db,
             range_trip=trip,
             range_sigma_m=range_sigma,
@@ -2545,7 +2525,6 @@ class SimulationEngine:
                 if initial is not None:
                     target.state = copy.deepcopy(initial)
                 target.age_s = 0.0
-                target._position_history.clear()
         self.current_time = 0.0
         self.state = SimulationState(radar=self.radar)
         for target in self.targets:
@@ -2643,147 +2622,3 @@ class SimulationEngine:
             prf=self.radar.prf_hz,
             noise_bandwidth=self.radar.receiver_bandwidth_hz,
         )
-
-
-# =============================================================================
-# VALIDATION FUNCTIONS
-# =============================================================================
-
-
-def validate_linear_motion(
-    velocity_mps: float = 100.0, duration_s: float = 10.0, dt: float = 0.01
-) -> dict:
-    """
-    Validate constant velocity motion model.
-
-    A target starting at x=0 with velocity v should be at x=v*t after time t.
-
-    Args:
-        velocity_mps: Target velocity [m/s]
-        duration_s: Simulation duration [s]
-        dt: Time step [s]
-
-    Returns:
-        Validation result
-    """
-    # Create target at origin with velocity in x direction
-    target = Target(
-        target_id=1,
-        position=np.array([0.0, 0.0, 0.0]),
-        velocity=np.array([velocity_mps, 0.0, 0.0]),
-        motion_model=MotionModel.CONSTANT_VELOCITY,
-    )
-
-    # Run kinematic updates
-    n_steps = int(duration_s / dt)
-    for _ in range(n_steps):
-        target.update(dt)
-
-    # Expected position
-    expected_x = velocity_mps * duration_s
-    actual_x = target.position[0]
-
-    # Tolerance (allow small numerical error)
-    tolerance_m = 0.1  # 10 cm
-    is_valid = abs(actual_x - expected_x) <= tolerance_m
-
-    return {
-        "parameters": {
-            "velocity_mps": velocity_mps,
-            "duration_s": duration_s,
-            "dt": dt,
-            "n_steps": n_steps,
-        },
-        "computed_values": {
-            "final_position": target.position.tolist(),
-            "actual_x": actual_x,
-            "expected_x": expected_x,
-            "error_m": abs(actual_x - expected_x),
-        },
-        "validation": {
-            "is_valid": is_valid,
-            "tolerance_m": tolerance_m,
-            "reference": "Kinematic equation: x = x0 + v*t",
-        },
-    }
-
-
-def validate_detection_logic(
-    close_range_km: float = 10.0, far_range_km: float = 500.0
-) -> dict:
-    """
-    Validate detection logic at different ranges.
-
-    Close targets (high SNR) should be detected.
-    Far targets (low SNR) should not be detected.
-
-    Args:
-        close_range_km: Close range for high SNR test [km]
-        far_range_km: Far range for low SNR test [km]
-
-    Returns:
-        Validation result
-    """
-    # Create radar
-    radar = Radar(
-        radar_id="test_radar",
-        position=np.array([0.0, 0.0, 0.0]),
-        frequency_hz=10e9,
-        power_watts=100e3,
-        antenna_gain_db=30.0,
-    )
-
-    # Create close target (should detect)
-    close_target = Target(
-        target_id=1,
-        position=np.array([close_range_km * 1000, 0.0, 0.0]),
-        rcs_m2=10.0,
-        swerling_model=SwerlingModel.SWERLING_0,  # No fluctuation for test
-    )
-
-    # Create far target (should not detect)
-    far_target = Target(
-        target_id=2,
-        position=np.array([far_range_km * 1000, 0.0, 0.0]),
-        rcs_m2=1.0,
-        swerling_model=SwerlingModel.SWERLING_0,
-    )
-
-    # Run simulation
-    engine = SimulationEngine(
-        radar=radar,
-        targets=[close_target, far_target],
-        dt=0.1,
-        detection_threshold_db=13.0,
-        earth_curvature=False,  # antenna and targets on the z = 0 plane
-    )
-
-    # Single step
-    results = engine.step()
-
-    close_result = next(r for r in results if r.target_id == 1)
-    far_result = next(r for r in results if r.target_id == 2)
-
-    # Validate
-    close_detected = close_result.snr_db > engine.detection_threshold_db
-    far_not_detected = far_result.snr_db < engine.detection_threshold_db
-
-    is_valid = close_detected and far_not_detected
-
-    return {
-        "parameters": {
-            "close_range_km": close_range_km,
-            "far_range_km": far_range_km,
-            "detection_threshold_db": engine.detection_threshold_db,
-        },
-        "computed_values": {
-            "close_snr_db": close_result.snr_db,
-            "far_snr_db": far_result.snr_db,
-            "close_above_threshold": close_detected,
-            "far_below_threshold": far_not_detected,
-        },
-        "validation": {
-            "is_valid": is_valid,
-            "reference": "Radar equation: SNR decreases with R^4",
-        },
-    }

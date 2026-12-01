@@ -8,7 +8,6 @@ from .controls import (
     ToggleSwitch,
     ValueGrid,
     caption,
-    separator,
 )
 from .toast import ToastHost
 
@@ -21,5 +20,4 @@ __all__ = [
     "ToggleSwitch",
     "ValueGrid",
     "caption",
-    "separator",
 ]

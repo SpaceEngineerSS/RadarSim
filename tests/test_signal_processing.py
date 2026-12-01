@@ -1,187 +1,104 @@
 """
-RadarSim Signal Processing Validation Test Suite
-
-Comprehensive tests validating signal processing implementations against theory.
-
-Test ID | Description                    | Reference           | Tolerance
---------|--------------------------------|---------------------|------------
-1       | LFM compression gain           | Richards Eq. 4.6    | ±1 dB
-2       | Barker-13 PSL                  | Levanon Ch. 6       | ±0.5 dB
-3       | CFAR false alarm rate          | Richards Ch. 7      | 3σ binomial
-4       | LFM time-bandwidth product     | Richards Eq. 4.6    | Exact
-5       | Matched filter peak location   | Richards Eq. 5.12   | ±1 sample
-6       | Barker code autocorrelation    | Barker 1953         | -22.28 dB
+Signal processing checked against theory: matched-filter gain of an LFM chirp,
+Barker code sidelobes, CFAR false-alarm rate, chirp generation and the
+matched filter.
 
 References:
     - Richards, M. (2005). "Fundamentals of Radar Signal Processing"
     - Levanon, N. & Mozeson, E. (2004). "Radar Signals"
-    - Rohling (1983). "Radar CFAR Thresholding", IEEE Trans. AES
+    - Barker, R.H. (1953). "Group Synchronizing of Binary Digital Systems"
 """
-
 
 import numpy as np
 import pytest
 
 from radarsim.signal.cfar import CFARDetector, CFARType
-from radarsim.signal.waveforms import (
-    BARKER_CODES,
-    RadarWaveforms,
-    validate_barker13_psl,
-    validate_cfar_false_alarm_rate,
-    validate_lfm_compression_gain,
-)
-
-# =============================================================================
-# TEST 1: LFM Pulse Compression Gain
-# =============================================================================
+from radarsim.signal.waveforms import BARKER_CODES, RadarWaveforms
 
 
 class TestLFMCompressionGain:
     """
-    Validate LFM pulse compression gain matches matched filter theory.
-
-    Reference: Richards, "Fundamentals of Radar Signal Processing", Eq. 4.6
-
-    Matched filter peak power = N × input_power (N = number of samples)
-    Processing Gain = 10 × log10(N) dB
-
-    For sample_rate=100MHz, pulse_width=10μs: N=1000, Gain=30 dB
+    A unit-amplitude chirp of N samples, filtered by its own matched filter,
+    peaks at |y|^2 = N^2 against an input energy N: the gain is N
+    (Richards 2005).
     """
 
-    def test_compression_gain_matches_samples(self):
-        """Compression gain should match 10*log10(N) for N samples"""
-        result = validate_lfm_compression_gain(
-            bandwidth=10e6, pulse_width=10e-6, sample_rate=100e6
-        )
+    @pytest.mark.parametrize(
+        ("bandwidth", "pulse_width", "sample_rate"),
+        [(10e6, 10e-6, 100e6), (1e6, 10e-6, 50e6), (5e6, 20e-6, 50e6), (20e6, 5e-6, 100e6)],
+    )
+    def test_matched_filter_gain_is_the_number_of_samples(
+        self, bandwidth, pulse_width, sample_rate
+    ):
+        chirp = RadarWaveforms.lfm_chirp(bandwidth, pulse_width, sample_rate)
+        output = RadarWaveforms.matched_filter(chirp, chirp)
+        gain_db = 10 * np.log10(np.max(np.abs(output) ** 2) / np.sum(np.abs(chirp) ** 2))
+        assert gain_db == pytest.approx(10 * np.log10(len(chirp)), abs=0.01)
 
-        computed_gain = result["computed_values"]["compression_gain_dB"]
-        expected_gain = result["expected_values"]["theoretical_gain_dB"]
-        tolerance = result["expected_values"]["tolerance_dB"]
-
-        assert abs(computed_gain - expected_gain) <= tolerance, (
-            f"Compression gain ({computed_gain:.2f} dB) differs from "
-            f"theoretical ({expected_gain:.2f} dB) by more than {tolerance} dB"
-        )
-
-    def test_validation_passes(self):
-        """Validation function should return is_valid=True"""
-        result = validate_lfm_compression_gain()
-        assert result["validation"]["is_valid"]
-
-    def test_different_tbp_values(self):
-        """Test various time-bandwidth products"""
-        test_cases = [
-            (1e6, 10e-6, 10),  # TBP=10, 10 dB
-            (5e6, 20e-6, 100),  # TBP=100, 20 dB
-            (20e6, 5e-6, 100),  # TBP=100, 20 dB
-        ]
-
-        for bw, pw, expected_tbp in test_cases:
-            result = validate_lfm_compression_gain(
-                bandwidth=bw, pulse_width=pw, sample_rate=max(5 * bw, 50e6)
-            )
-
-            tbp = result["parameters"]["time_bandwidth_product"]
-            assert abs(tbp - expected_tbp) < 0.1, (
-                f"TBP ({tbp}) does not match expected ({expected_tbp})"
-            )
+    @pytest.mark.parametrize(
+        ("bandwidth", "pulse_width", "time_bandwidth"),
+        [(10e6, 10e-6, 100), (1e6, 10e-6, 10), (5e6, 20e-6, 100), (20e6, 5e-6, 100)],
+    )
+    def test_compression_gain_is_the_time_bandwidth_product(
+        self, bandwidth, pulse_width, time_bandwidth
+    ):
+        gain_db = RadarWaveforms.pulse_compression_gain(bandwidth, pulse_width)
+        assert gain_db == pytest.approx(10 * np.log10(time_bandwidth), abs=1e-9)
 
 
-# =============================================================================
-# TEST 2: Barker-13 Peak Sidelobe Level
-# =============================================================================
+class TestBarker13Sidelobes:
+    """Barker-13: peak 13, every sidelobe of magnitude at most 1, PSL -22.28 dB
+    (Levanon & Mozeson 2004)."""
+
+    @pytest.fixture
+    def autocorrelation(self):
+        code = BARKER_CODES[13].astype(complex)
+        return np.abs(np.correlate(code, code, mode="full"))
+
+    def test_barker_13_main_peak_is_thirteen(self, autocorrelation):
+        assert autocorrelation[12] == pytest.approx(13.0, abs=1e-12)
+
+    def test_barker_13_peak_sidelobe_is_one_thirteenth(self, autocorrelation):
+        sidelobes = np.delete(autocorrelation, 12)
+        assert np.max(sidelobes) == pytest.approx(1.0, abs=1e-12)
+        psl_db = 20 * np.log10(np.max(sidelobes) / autocorrelation[12])
+        assert psl_db == pytest.approx(-22.28, abs=0.01)
 
 
-class TestBarker13PSL:
+class TestCACFARFalseAlarmRate:
     """
-    Validate Barker-13 Peak Sidelobe Level (PSL).
-
-    Reference: Levanon & Mozeson, "Radar Signals", Chapter 6
-
-    Theoretical PSL = -20 × log10(N) = -20 × log10(13) ≈ -22.28 dB
+    CA-CFAR on complex Gaussian noise: square-law samples are exponential,
+    and the threshold multiplier is set for the requested Pfa
+    (Richards 2005).
     """
 
-    def test_psl_theoretical_value(self):
-        """Barker-13 PSL must be approximately -22.28 dB"""
-        result = validate_barker13_psl()
-
-        psl_dB = result["computed_values"]["psl_dB"]
-        expected_psl = result["expected_values"]["theoretical_psl_dB"]
-        tolerance = result["expected_values"]["tolerance_dB"]
-
-        assert abs(psl_dB - expected_psl) <= tolerance, (
-            f"Barker-13 PSL ({psl_dB:.2f} dB) differs from "
-            f"theoretical ({expected_psl:.2f} dB) by more than {tolerance} dB"
+    @staticmethod
+    def _false_alarms(pfa, n_samples, guard_cells=2, reference_cells=16, seed=0):
+        rng = np.random.default_rng(seed)
+        noise = rng.standard_normal(n_samples) + 1j * rng.standard_normal(n_samples)
+        detector = CFARDetector(
+            guard_cells=guard_cells,
+            reference_cells=reference_cells,
+            pfa=pfa,
+            cfar_type=CFARType.CA,
         )
-
-    def test_validation_passes(self):
-        """Validation function should return is_valid=True"""
-        result = validate_barker13_psl()
-        assert result["validation"]["is_valid"]
-
-    def test_main_peak_equals_code_length(self):
-        """Autocorrelation main peak should equal code length (13)"""
-        result = validate_barker13_psl()
-        main_peak = result["computed_values"]["main_peak"]
-
-        assert main_peak == pytest.approx(13.0, abs=0.01), (
-            f"Main peak ({main_peak}) should equal code length (13)"
-        )
-
-    def test_max_sidelobe_equals_one(self):
-        """Maximum sidelobe for Barker codes should be exactly 1"""
-        result = validate_barker13_psl()
-        max_sidelobe = result["computed_values"]["max_sidelobe"]
-
-        assert max_sidelobe == pytest.approx(1.0, abs=0.01), (
-            f"Max sidelobe ({max_sidelobe}) should be exactly 1"
-        )
-
-
-# =============================================================================
-# TEST 3: CFAR False Alarm Rate
-# =============================================================================
-
-
-class TestCFARFalseAlarmRate:
-    """
-    Validate CA-CFAR false alarm rate on pure noise.
-
-    Reference: Richards, "Fundamentals of Radar Signal Processing", Chapter 7
-
-    For exponential noise with N reference cells:
-    α = N × (Pfa^(-1/N) - 1)
-    """
+        detections, _ = detector.detect(np.abs(noise) ** 2, db_input=False)
+        margin = guard_cells + reference_cells
+        valid = detections[margin:-margin]
+        return int(np.sum(valid)), len(valid)
 
     @pytest.mark.slow
-    def test_pfa_1e_minus_3(self):
-        """CFAR Pfa=10^-3 should produce ~0.1% false alarms"""
-        result = validate_cfar_false_alarm_rate(
-            pfa_target=1e-3, n_samples=100000, guard_cells=2, reference_cells=16
-        )
-
-        assert result["validation"]["is_valid"], (
-            f"CFAR false alarm rate ({result['computed_values']['measured_pfa']:.4f}) "
-            f"differs significantly from target ({result['test_parameters']['pfa_target']})"
-        )
+    def test_false_alarm_count_at_pfa_1e_3_is_within_four_sigma(self):
+        alarms, cells = self._false_alarms(1e-3, 100_000)
+        # Four binomial sigmas: sliding-window decisions share reference cells,
+        # so they are slightly correlated and the binomial spread is optimistic.
+        sigma = np.sqrt(cells * 1e-3 * (1 - 1e-3))
+        assert abs(alarms - 1e-3 * cells) <= 4 * sigma
 
     @pytest.mark.slow
-    def test_pfa_1e_minus_4(self):
-        """CFAR Pfa=10^-4 should produce ~0.01% false alarms"""
-        result = validate_cfar_false_alarm_rate(
-            pfa_target=1e-4, n_samples=500000, guard_cells=2, reference_cells=16
-        )
-
-        # Allow more variance for lower Pfa
-        ratio = result["computed_values"]["ratio_to_target"]
-        assert 0.2 < ratio < 5.0, (
-            f"CFAR Pfa ratio ({ratio:.2f}) outside acceptable range"
-        )
-
-
-# =============================================================================
-# TEST 4: Barker Code Sequences
-# =============================================================================
+    def test_false_alarm_rate_at_pfa_1e_4_is_within_a_factor_of_five(self):
+        alarms, cells = self._false_alarms(1e-4, 500_000)
+        assert 0.2 < (alarms / cells) / 1e-4 < 5.0
 
 
 class TestBarkerCodes:
@@ -226,11 +143,6 @@ class TestBarkerCodes:
             )
 
 
-# =============================================================================
-# TEST 5: LFM Chirp Generation
-# =============================================================================
-
-
 class TestLFMChirpGeneration:
     """Test LFM chirp waveform generation."""
 
@@ -258,11 +170,6 @@ class TestLFMChirpGeneration:
 
         # Down chirp = complex conjugate of up chirp
         assert np.allclose(np.conj(up_chirp), down_chirp, atol=0.01)
-
-
-# =============================================================================
-# TEST 6: Matched Filter
-# =============================================================================
 
 
 class TestMatchedFilter:
@@ -306,11 +213,6 @@ class TestMatchedFilter:
         expected_peak = pulse_length  # pulse energy
 
         assert peak > 0.9 * expected_peak
-
-
-# =============================================================================
-# TEST 7: CFAR Detector
-# =============================================================================
 
 
 class TestCFARDetector:
@@ -399,11 +301,3 @@ class TestCFARDetector:
         detector = CFARDetector()
         with pytest.raises(ValueError, match="non-negative"):
             detector.detect(np.array([1.0, -1.0, 2.0]))
-
-
-# =============================================================================
-# MAIN EXECUTION
-# =============================================================================
-
-if __name__ == "__main__":
-    pytest.main([__file__, "-v", "--tb=short", "-m", "not slow"])

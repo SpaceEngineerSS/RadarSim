@@ -37,6 +37,7 @@ from radarsim.physics.rcs import (
     sphere_rcs_m2,
 )
 from radarsim.signal.antenna_pattern import PATTERN_KINDS, AntennaPattern
+from radarsim.signal.waveforms import MODULATIONS
 
 AFFILIATIONS = ("friend", "hostile", "neutral", "unknown")
 
@@ -348,9 +349,6 @@ class Target:
             acceleration=np.asarray(acceleration, dtype=np.float64),
         )
 
-        # Track state history for debugging
-        self._position_history: List[np.ndarray] = []
-
     def update(self, dt: float) -> None:
         """
         Update target kinematics by one time step.
@@ -388,11 +386,6 @@ class Target:
             )
             self.state.position = new_pos
             self.state.velocity = new_vel
-
-        # Store history (limit to last 1000 points)
-        self._position_history.append(self.state.position.copy())
-        if len(self._position_history) > 1000:
-            self._position_history.pop(0)
 
     def is_active(self, time_s: float) -> bool:
         """Whether the object has been deployed at ``time_s``."""
@@ -555,6 +548,7 @@ class Radar:
         instrumented_range_m: Optional[float] = None,
         prf_stagger: Tuple[float, ...] = (),
         azimuth_pattern: str = "gaussian",
+        modulation: str = "lfm",
     ):
         """
         Initialize radar.
@@ -598,6 +592,8 @@ class Radar:
             azimuth_pattern: Shape of the azimuth pattern: "gaussian" (main lobe
                 with a floor at sidelobe_level_db), "uniform" (sinc^2) or "taylor"
                 (n-bar = 4 distribution designed for sidelobe_level_db)
+            modulation: Modulation inside the pulse: "lfm", or a "barker" or
+                "frank" phase code whose chip count is pulse width x bandwidth
         """
         positive_parameters = {
             "frequency_hz": frequency_hz,
@@ -672,6 +668,9 @@ class Radar:
         if azimuth_pattern not in PATTERN_KINDS:
             raise ValueError(f"azimuth_pattern must be one of {PATTERN_KINDS}")
         self.azimuth_pattern = azimuth_pattern
+        if modulation not in MODULATIONS:
+            raise ValueError(f"modulation must be one of {MODULATIONS}")
+        self.modulation = modulation
 
         # Kinematic state
         if velocity is None:
@@ -905,6 +904,7 @@ class Radar:
             "instrumented_range_m": self.instrumented_range_m,
             "prf_stagger": list(self.prf_stagger),
             "azimuth_pattern": self.azimuth_pattern,
+            "modulation": self.modulation,
         }
 
 

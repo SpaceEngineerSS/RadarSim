@@ -147,6 +147,8 @@ def _radar(engine) -> Dict[str, Any]:
         waveform["instrumented_range_km"] = float(radar._instrumented_range_m) / 1000.0
     if radar.prf_stagger:
         waveform["prf_stagger"] = [float(v) for v in radar.prf_stagger]
+    if radar.modulation != "lfm":
+        waveform["modulation"] = radar.modulation
     return {
         "name": str(radar.radar_id),
         "frequency_hz": float(radar.frequency_hz),

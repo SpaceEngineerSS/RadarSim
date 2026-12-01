@@ -1,4 +1,3 @@
-# Developed by Mehmet Gümüş (@SpaceEngineerSS) - RadarSim v2.x
 """
 Radar Waveform Generation
 
@@ -26,7 +25,6 @@ class WaveformType(Enum):
     LFM_CHIRP = "lfm_chirp"
     BARKER = "barker"
     FRANK = "frank"
-    NLFM = "nlfm"
 
 
 # Barker codes (optimal PSK codes with low sidelobes)
@@ -40,6 +38,78 @@ BARKER_CODES = {
     11: np.array([1, 1, 1, -1, -1, -1, 1, -1, -1, 1, -1]),
     13: np.array([1, 1, 1, 1, 1, -1, -1, 1, 1, -1, 1, -1, 1]),
 }
+
+
+# Intrapulse modulations a radar can be given (``Radar.modulation``).
+MODULATIONS = ("lfm", "barker", "frank")
+
+
+def code_length(modulation: str, time_bandwidth: float) -> int:
+    """
+    Number of chips of the phase code that fills a pulse.
+
+    A phase-coded pulse of N chips has a bandwidth of about one over the chip
+    width, so its time-bandwidth product is N. A Barker code exists for
+    N = 2, 3, 4, 5, 7, 11 and 13 only; a Frank code has N = M^2 chips.
+    Raises ValueError when no code of the family has this length.
+    """
+    count = int(round(time_bandwidth))
+    if count < 1 or abs(time_bandwidth - count) > 0.02 * count:
+        raise ValueError(
+            f"a {modulation} code needs a whole number of chips; "
+            f"pulse width x bandwidth is {time_bandwidth:.2f}"
+        )
+    if modulation == "barker":
+        if count not in BARKER_CODES:
+            raise ValueError(
+                "Barker codes have 2, 3, 4, 5, 7, 11 or 13 chips; "
+                f"pulse width x bandwidth is {count}"
+            )
+    elif modulation == "frank":
+        root = int(round(np.sqrt(count)))
+        if root < 2 or root * root != count:
+            raise ValueError(
+                "Frank codes have 4, 9, 16, 25, ... chips; "
+                f"pulse width x bandwidth is {count}"
+            )
+    else:
+        raise ValueError(f"'{modulation}' is not a phase code")
+    return count
+
+
+def phase_code(modulation: str, length: int) -> np.ndarray:
+    """Unit-modulus chips of a Barker or Frank code of ``length`` chips."""
+    length = code_length(modulation, float(length))
+    if modulation == "barker":
+        return BARKER_CODES[length].astype(np.complex128)
+    root = int(round(np.sqrt(length)))
+    row, column = np.divmod(np.arange(length), root)
+    return np.exp(2j * np.pi * row * column / root)
+
+
+def pulse_samples(
+    modulation: str, bandwidth_hz: float, pulse_width_s: float, sample_rate_hz: float
+) -> np.ndarray:
+    """Complex baseband samples of one transmitted pulse, unit amplitude."""
+    count = max(1, int(round(pulse_width_s * sample_rate_hz)))
+    if modulation == "lfm":
+        time = (np.arange(count, dtype=float) - (count - 1.0) / 2.0) / sample_rate_hz
+        return np.exp(1j * np.pi * (bandwidth_hz / pulse_width_s) * time**2)
+    chips = phase_code(modulation, code_length(modulation, bandwidth_hz * pulse_width_s))
+    return chips[np.minimum(np.arange(count) * len(chips) // count, len(chips) - 1)]
+
+
+def doppler_mismatch(doppler_hz, pulse_width_s: float):
+    """
+    Matched-filter output at the true delay for an echo shifted by ``doppler_hz``,
+    relative to an unshifted echo.
+
+    For any constant-amplitude pulse of length tau the zero-delay cut of the
+    ambiguity function is |sinc(fd tau)| (Levanon & Mozeson 2004). A phase
+    code has no other peak to fall back on, so this is its loss; an LFM pulse
+    keeps its peak and moves it in range instead.
+    """
+    return np.abs(np.sinc(np.asarray(doppler_hz, dtype=float) * pulse_width_s))
 
 
 @numba.jit(nopython=True, cache=True)
@@ -328,244 +398,3 @@ class RadarWaveforms:
         Reference: Richards, Eq. 4.52
         """
         return wavelength / (2 * coherent_integration_time)
-
-
-# =============================================================================
-# VALIDATION FUNCTIONS
-# =============================================================================
-
-
-def validate_lfm_compression_gain(
-    bandwidth: float = 10e6, pulse_width: float = 10e-6, sample_rate: float = 100e6
-) -> dict:
-    """
-    Validate LFM pulse compression gain matches theory.
-
-    Reference: Richards, "Fundamentals of Radar Signal Processing", Eq. 4.6
-
-    For matched filter output, peak power = N × input_power
-    where N is the number of samples in the chirp.
-
-    Processing Gain = 10 × log10(N) dB
-    Time-Bandwidth Product (TBP) = B × τ determines range resolution improvement.
-
-    For sample_rate >> bandwidth, N ≈ TBP × (sample_rate/bandwidth)
-
-    Args:
-        bandwidth: Chirp bandwidth [Hz]
-        pulse_width: Pulse duration [s]
-        sample_rate: Sample rate [Hz]
-
-    Returns:
-        Dict with validation results
-    """
-    # Generate LFM chirp
-    chirp = RadarWaveforms.lfm_chirp(bandwidth, pulse_width, sample_rate)
-    n_samples = len(chirp)
-
-    # Apply matched filter (autocorrelation)
-    mf_output = RadarWaveforms.matched_filter(chirp, chirp)
-
-    # Calculate peak and input power
-    peak_power = np.max(np.abs(mf_output) ** 2)
-    input_power = np.sum(np.abs(chirp) ** 2)  # = N for unit amplitude
-
-    # Compression gain = peak output power / input power
-    compression_gain_linear = peak_power / input_power
-    compression_gain_dB = 10 * np.log10(compression_gain_linear)
-
-    # Theoretical gain for matched filter = N (number of samples)
-    # Peak = N², Input = N, so Gain = N
-    theoretical_gain_linear = n_samples
-    theoretical_gain_dB = 10 * np.log10(theoretical_gain_linear)
-
-    # Also compute TBP for reference
-    tbp = bandwidth * pulse_width
-    tbp_gain_dB = 10 * np.log10(tbp)
-
-    # Tolerance
-    tolerance_dB = 1.0  # Allow 1 dB tolerance for numerical effects
-    is_valid = abs(compression_gain_dB - theoretical_gain_dB) <= tolerance_dB
-
-    return {
-        "parameters": {
-            "bandwidth_Hz": bandwidth,
-            "pulse_width_s": pulse_width,
-            "sample_rate_Hz": sample_rate,
-            "n_samples": n_samples,
-            "time_bandwidth_product": tbp,
-        },
-        "computed_values": {
-            "compression_gain_linear": compression_gain_linear,
-            "compression_gain_dB": compression_gain_dB,
-            "peak_power": peak_power,
-            "input_power": input_power,
-        },
-        "expected_values": {
-            "theoretical_gain_dB": theoretical_gain_dB,
-            "tbp_gain_dB": tbp_gain_dB,
-            "tolerance_dB": tolerance_dB,
-        },
-        "validation": {
-            "is_valid": is_valid,
-            "error_dB": abs(compression_gain_dB - theoretical_gain_dB),
-            "reference": 'Richards, "Fundamentals of Radar Signal Processing", Eq. 4.6',
-        },
-    }
-
-
-def validate_barker13_psl() -> dict:
-    """
-    Validate Barker-13 Peak Sidelobe Level (PSL).
-
-    Reference: Levanon & Mozeson, "Radar Signals", Chapter 6
-
-    Theoretical PSL for Barker-N = -20 × log10(N)
-    For Barker-13: PSL = -20 × log10(13) ≈ -22.28 dB
-
-    Returns:
-        Dict with validation results
-    """
-    # Get Barker-13 code
-    code = BARKER_CODES[13].astype(complex)
-
-    # Autocorrelation (matched filter output)
-    # For phase-coded signals, autocorrelation gives pulse compression
-    n = len(code)
-    # Direct autocorrelation
-    autocorr = np.correlate(code, code, mode="full")
-
-    # Find main peak (center)
-    center_idx = n - 1  # Index of main peak
-    main_peak = np.abs(autocorr[center_idx])
-
-    # Find max sidelobe (exclude main peak)
-    sidelobes = np.abs(autocorr.copy())
-    sidelobes[center_idx] = 0  # Zero out main peak
-    max_sidelobe = np.max(sidelobes)
-
-    # Peak Sidelobe Level in dB
-    psl_dB = 20 * np.log10(max_sidelobe / main_peak)
-
-    # Theoretical PSL
-    theoretical_psl_dB = -20 * np.log10(13)  # ≈ -22.28 dB
-
-    # Tolerance
-    tolerance_dB = 0.5
-    is_valid = abs(psl_dB - theoretical_psl_dB) <= tolerance_dB
-
-    return {
-        "code_info": {
-            "length": 13,
-            "sequence": BARKER_CODES[13].tolist(),
-        },
-        "computed_values": {
-            "main_peak": main_peak,
-            "max_sidelobe": max_sidelobe,
-            "psl_dB": psl_dB,
-            "autocorrelation": np.abs(autocorr).tolist(),
-        },
-        "expected_values": {
-            "theoretical_psl_dB": theoretical_psl_dB,
-            "tolerance_dB": tolerance_dB,
-        },
-        "validation": {
-            "is_valid": is_valid,
-            "error_dB": abs(psl_dB - theoretical_psl_dB),
-            "reference": 'Levanon & Mozeson, "Radar Signals", Chapter 6',
-        },
-    }
-
-
-def validate_cfar_false_alarm_rate(
-    pfa_target: float = 1e-3,
-    n_samples: int = 100000,
-    guard_cells: int = 2,
-    reference_cells: int = 16,
-    seed: int = 0,
-) -> dict:
-    """
-    Validate CA-CFAR false alarm rate on pure noise.
-
-    Reference: Richards, "Fundamentals of Radar Signal Processing", Chapter 7
-
-    For exponential (Rayleigh power) noise:
-    α = N × (Pfa^(-1/N) - 1)
-
-    Generate pure Gaussian noise, square it for power, run CA-CFAR.
-    Measured false alarm rate should approximate target Pfa.
-
-    Args:
-        pfa_target: Target probability of false alarm
-        n_samples: Number of noise samples to test
-        guard_cells: Guard cells on each side
-        reference_cells: Reference cells on each side
-        seed: Seed for the noise realization
-
-    Returns:
-        Dict with validation results
-    """
-    from .cfar import CFARDetector, CFARType
-
-    # Generate complex Gaussian noise
-    rng = np.random.default_rng(seed)
-    noise_real = rng.standard_normal(n_samples)
-    noise_imag = rng.standard_normal(n_samples)
-    noise_complex = noise_real + 1j * noise_imag
-
-    # Square for power (Rayleigh-distributed power = exponential)
-    noise_power = np.abs(noise_complex) ** 2
-
-    # Apply CA-CFAR
-    detector = CFARDetector(
-        guard_cells=guard_cells,
-        reference_cells=reference_cells,
-        pfa=pfa_target,
-        cfar_type=CFARType.CA,
-    )
-
-    detections, _ = detector.detect(noise_power, db_input=False)
-
-    # Count false alarms (in the valid detection region)
-    margin = guard_cells + reference_cells
-    valid_detections = detections[margin:-margin]
-    n_valid = len(valid_detections)
-    n_false_alarms = np.sum(valid_detections)
-
-    # Measured Pfa
-    measured_pfa = n_false_alarms / n_valid if n_valid > 0 else 0
-
-    # Statistical tolerance: 4σ binomial (sliding-window decisions are mildly
-    # correlated, so the pure binomial spread is slightly optimistic)
-    expected_fa = pfa_target * n_valid
-    std_dev = np.sqrt(n_valid * pfa_target * (1 - pfa_target))
-    tolerance_fa = 4 * std_dev
-
-    ratio = measured_pfa / pfa_target if pfa_target > 0 else 0
-    is_valid = bool(abs(n_false_alarms - expected_fa) <= tolerance_fa)
-
-    return {
-        "test_parameters": {
-            "pfa_target": pfa_target,
-            "n_samples": n_samples,
-            "guard_cells": guard_cells,
-            "reference_cells": reference_cells,
-        },
-        "cfar_parameters": {
-            "alpha": 2
-            * reference_cells
-            * (pfa_target ** (-1.0 / (2 * reference_cells)) - 1),
-        },
-        "computed_values": {
-            "n_valid_samples": n_valid,
-            "n_false_alarms": n_false_alarms,
-            "measured_pfa": measured_pfa,
-            "expected_false_alarms": expected_fa,
-            "ratio_to_target": ratio,
-        },
-        "validation": {
-            "is_valid": is_valid,
-            "tolerance_3sigma": tolerance_fa,
-            "reference": 'Richards, "Fundamentals of Radar Signal Processing", Chapter 7',
-        },
-    }

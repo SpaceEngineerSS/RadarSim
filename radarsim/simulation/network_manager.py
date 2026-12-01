@@ -26,8 +26,6 @@ import numpy as np
 from scipy.optimize import linear_sum_assignment, minimize, minimize_scalar
 from scipy.stats import chi2
 
-from radarsim.physics.geometry import azimuth_from_enu
-
 
 @dataclass
 class NetworkTrack:
@@ -1070,77 +1068,3 @@ class NetworkManager:
             "link_delay_ms": self.latency.delay_s * 1000,
             "pending_messages": self.latency.pending_count,
         }
-
-
-
-
-def validate_network_fusion() -> dict:
-    """
-    Self-validation of network fusion algorithms.
-
-    Reference: Julier & Uhlmann (1997); Poisel (2012)
-    """
-    results = {}
-
-    # Test 1: CI — fused covariance ≤ min(P1, P2) by trace
-    P1 = np.diag([100.0, 200.0, 10.0, 20.0])
-    P2 = np.diag([150.0, 100.0, 15.0, 10.0])
-    x1 = np.array([1000.0, 2000.0, 50.0, 30.0])
-    x2 = np.array([1010.0, 1990.0, 48.0, 32.0])
-
-    x_f, P_f, omega = CovarianceIntersection.fuse_two(x1, P1, x2, P2)
-    tr_fused = np.trace(P_f)
-    tr_min = min(np.trace(P1), np.trace(P2))
-
-    results["ci_trace_reduction"] = {
-        "tr_P1": np.trace(P1),
-        "tr_P2": np.trace(P2),
-        "tr_fused": tr_fused,
-        "omega": omega,
-        "pass": tr_fused <= tr_min + 1e-6,
-    }
-
-    # Test 2: Triangulation
-    jammer_true = np.array([25000.0, 15000.0])
-    strobes = []
-    radar_positions = [
-        np.array([0.0, 0.0]),
-        np.array([50000.0, 0.0]),
-        np.array([25000.0, 40000.0]),
-    ]
-    for pos in radar_positions:
-        bearing = azimuth_from_enu(jammer_true[0] - pos[0], jammer_true[1] - pos[1])
-        strobes.append(
-            StrobeReport(
-                node_id="test",
-                radar_position=pos,
-                bearing_rad=bearing,
-                timestamp=0.0,
-            )
-        )
-
-    tri_result = StrobeTriangulator.triangulate(strobes)
-    if tri_result:
-        pos_est, residual = tri_result
-        error = np.linalg.norm(pos_est - jammer_true)
-        rel_error = error / np.linalg.norm(jammer_true)
-        results["triangulation"] = {
-            "error_m": error,
-            "relative_error": rel_error,
-            "pass": rel_error < 0.01,  # <1% for perfect bearings
-        }
-
-    return results
-
-
-if __name__ == "__main__":
-    results = validate_network_fusion()
-    print("=" * 60)
-    print("Network Fusion Validation")
-    print("=" * 60)
-    for test_name, test_result in results.items():
-        status = "✓ PASS" if test_result.get("pass", False) else "✗ FAIL"
-        print(f"\n{status} | {test_name}")
-        for k, v in test_result.items():
-            if k != "pass":
-                print(f"    {k}: {v}")

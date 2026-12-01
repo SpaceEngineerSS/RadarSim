@@ -9,7 +9,6 @@ from PySide6.QtWidgets import (
     QButtonGroup,
     QComboBox,
     QDoubleSpinBox,
-    QFrame,
     QGridLayout,
     QHBoxLayout,
     QLabel,
@@ -28,12 +27,6 @@ def caption(text: str, role: str = "caption") -> QLabel:
     label = QLabel(text)
     label.setProperty("role", role)
     return label
-
-
-def separator() -> QFrame:
-    line = QFrame()
-    line.setObjectName("Separator")
-    return line
 
 
 class Section(QWidget):

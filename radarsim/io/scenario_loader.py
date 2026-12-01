@@ -172,6 +172,7 @@ class RadarConfig:
     instrumented_range_m: Optional[float] = None
     prf_stagger: Tuple[float, ...] = ()
     azimuth_pattern: str = "gaussian"
+    modulation: str = "lfm"
 
     def __post_init__(self) -> None:
         positive = {
@@ -587,6 +588,7 @@ class ScenarioLoader:
             ),
             prf_stagger=tuple(float(v) for v in (radar.get("prf_stagger") or ())),
             azimuth_pattern=str(antenna.get("pattern", "gaussian")).lower(),
+            modulation=str(radar.get("modulation", "lfm")).lower(),
         )
 
     def _parse_targets(self) -> List[TargetConfig]:
@@ -888,6 +890,7 @@ class ScenarioLoader:
             instrumented_range_m=rc.instrumented_range_m,
             prf_stagger=rc.prf_stagger,
             azimuth_pattern=rc.azimuth_pattern,
+            modulation=rc.modulation,
         )
 
         targets = []

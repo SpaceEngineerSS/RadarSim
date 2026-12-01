@@ -28,8 +28,9 @@ The burn-through range, where \(S/J\) reaches the required SNR, is
 R_{bt} = \sqrt{\frac{P_t G_t \sigma\, B_j}{4\pi P_j G_j\, \mathrm{SNR}_{req}\, B_r}} .
 \]
 
-The self-check `validate_burn_through_range` confirms that `calculate_jsr` gives
-exactly \(-\mathrm{SNR}_{req}\) at this range. The event log reports when a jammed
+The test `test_jsr_at_burn_through_range_equals_minus_required_snr`
+(`tests/test_burn_through.py`) confirms that `calculate_jsr` gives
+\(-\mathrm{SNR}_{req}\) at this range, less inside it and more beyond it. The event log reports when a jammed
 target is first detected despite jamming (*burn-through*).
 
 ## DRFM deception

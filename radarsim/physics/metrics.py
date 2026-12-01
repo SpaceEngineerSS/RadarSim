@@ -18,24 +18,12 @@ References:
 """
 
 import functools
-from dataclasses import dataclass
 from typing import Any, Dict, Tuple
 
 import numpy as np
 from scipy import optimize, special, stats
 
 from .constants import BOLTZMANN_CONSTANT, SPEED_OF_LIGHT, STANDARD_TEMPERATURE
-
-
-@dataclass
-class DetectionMetrics:
-    """Container for detection performance metrics."""
-
-    pd: float  # Probability of detection
-    pfa: float  # Probability of false alarm
-    snr_db: float  # Required/actual SNR
-    max_range_km: float  # Maximum detection range
-    rcs_m2: float  # Target RCS
 
 
 def albersheim_snr(pd: float, pfa: float, n_pulses: int = 1) -> float:
@@ -325,29 +313,6 @@ def calculate_max_range(
             break
 
     return r_mid
-
-
-if __name__ == "__main__":
-    # Quick test
-    print("Radar Metrics Test")
-    print("=" * 50)
-
-    # Test Albersheim
-    snr = albersheim_snr(pd=0.9, pfa=1e-6)
-    print(f"Required SNR for Pd=0.9, Pfa=1e-6: {snr:.1f} dB")
-
-    # Test Pd calculation
-    pd = calculate_pd_swerling(snr_db=15, pfa=1e-6, swerling_case=1)
-    print(f"Pd at SNR=15dB, Pfa=1e-6, Swerling I: {pd:.3f}")
-
-    # Generate ROC
-    roc = generate_roc_curves()
-    print(f"\nROC curves generated for SNRs: {list(roc['pd'].keys())} dB")
-
-
-# =============================================================================
-# CFAR LOSS
-# =============================================================================
 
 
 def _cfar_swerling1_pd(u: float, cfar_type: str, n_ref: int, os_rank: int) -> float:

@@ -26,6 +26,7 @@ _RADAR: Dict[str, Any] = {
     "prf_hz": None,
     "pulse_width_s": None,
     "prf_stagger": None,
+    "modulation": None,
     "resolve_range_ambiguity": None,
     "instrumented_range_km": None,
     "scan_rate_rpm": None,  # pre-4.0 place of antenna.scan_rate_rpm
