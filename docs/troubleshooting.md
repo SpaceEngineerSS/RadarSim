@@ -86,7 +86,7 @@ one.
 Without a seed every run draws new noise. Give `--seed`, set `engine.seed`, or
 put `seed:` in the scenario.
 
-## Recording fails with `No module named 'h5py'`
+## Recording fails with `Recordings need the h5py package`
 
 Recordings need `h5py`: `pip install "radarsim[recording]"`. The desktop
 installation includes it.

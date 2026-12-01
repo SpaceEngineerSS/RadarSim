@@ -8,6 +8,17 @@ see only as a strobe. It computes each dwell of the beam on a target, shows the
 result the way a radar display would, and lets you change the radar while it
 runs.
 
+## The film
+
+<video controls preload="metadata" poster="assets/poster.png" style="width: 100%; border-radius: 4px;">
+  <source src="assets/radarsim.mp4" type="video/mp4">
+  <track kind="captions" src="assets/radarsim.en.vtt" srclang="en" label="English" default>
+</video>
+
+Seventy-eight seconds. Every echo, track and number in it comes from a run of
+the simulator with a fixed seed: the first detection is the worked example of
+[A detection range by hand](tutorial.md), the rest are built-in scenarios.
+
 ![The PPI with two fighters, a decoy and a chaff cloud](assets/screens/ppi.png)
 
 ## What it models
@@ -57,3 +68,7 @@ simulation ([Validation](validation.md)). What is left out is on
 
 RadarSim is released under the MIT licence. If you use it in published work,
 see [Citing RadarSim](citing.md).
+
+These pages are also typeset as one PDF,
+[the manual](https://github.com/SpaceEngineerSS/RadarSim/releases/latest/download/RadarSim-5.0-Manual.pdf),
+attached to each release.

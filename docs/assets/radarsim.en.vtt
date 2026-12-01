@@ -1,0 +1,64 @@
+WEBVTT
+
+00:00:01.200 --> 00:00:02.800
+A radar turns.
+
+00:00:03.080 --> 00:00:05.400
+Somewhere out there is an aircraft.
+
+00:00:05.730 --> 00:00:07.920
+At what range is it first seen?
+
+00:00:10.600 --> 00:00:13.600
+RadarSim works that out one dwell at a time.
+
+00:00:13.890 --> 00:00:17.200
+Transmitted power, noise, every loss on the way,
+
+00:00:17.200 --> 00:00:20.600
+and the chance that the echo crosses the threshold.
+
+00:00:22.200 --> 00:00:26.400
+At eighty-six kilometres, one look in two finds the target.
+
+00:00:26.690 --> 00:00:29.200
+But the beam comes back every five seconds,
+
+00:00:29.200 --> 00:00:31.960
+and the first detection comes much earlier.
+
+00:00:33.700 --> 00:00:37.450
+Add a jammer, and a fighter becomes a bearing with no range,
+
+00:00:37.600 --> 00:00:40.820
+until it is close enough for its echo to burn through.
+
+00:00:42.400 --> 00:00:45.900
+Fly a hard turn, and one filter loses the track,
+
+00:00:46.010 --> 00:00:47.440
+while another holds it.
+
+00:00:49.400 --> 00:00:52.400
+Bring a missile in a few metres above the waves,
+
+00:00:52.400 --> 00:00:55.480
+and the horizon and the sea decide when it appears.
+
+00:00:57.400 --> 00:00:59.700
+Two radars see only noise.
+
+00:01:00.040 --> 00:01:02.600
+Together, they find where it comes from.
+
+00:01:04.600 --> 00:01:07.200
+Every model names its source,
+
+00:01:07.200 --> 00:01:10.200
+and is tested against something that does not share its code.
+
+00:01:12.200 --> 00:01:13.300
+RadarSim.
+
+00:01:13.590 --> 00:01:16.360
+Open source, for study and teaching.

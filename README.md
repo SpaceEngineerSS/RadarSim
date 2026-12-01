@@ -8,9 +8,13 @@ fighter first seen, how far does a jammer push that out, why does the track
 break in a hard turn, what do the horizon and sea clutter leave of a missile at
 5 m, and where is the jammer that two radars can only see as a strobe.
 
-![The PPI of the escort jamming scenario: two fighters, one behind its own noise, a decoy and a chaff cloud](https://raw.githubusercontent.com/SpaceEngineerSS/RadarSim/main/docs/assets/screens/demo.gif)
+[![RadarSim: the film, 78 seconds](https://raw.githubusercontent.com/SpaceEngineerSS/RadarSim/main/docs/assets/poster.png)](https://spaceengineerss.github.io/RadarSim/#the-film)
 
-**Documentation:** <https://spaceengineerss.github.io/RadarSim/>
+**Documentation:** <https://spaceengineerss.github.io/RadarSim/> ·
+**Manual (PDF):** [RadarSim-5.0-Manual.pdf](https://github.com/SpaceEngineerSS/RadarSim/releases/latest/download/RadarSim-5.0-Manual.pdf)
+
+Every echo, track and number in the film comes from a run of the simulator
+with a fixed seed.
 
 ## What is in it
 
@@ -80,6 +84,8 @@ python -m venv .venv
 ```
 
 ## First five minutes
+
+![The PPI of the escort jamming scenario: two fighters, one behind its own noise, a decoy and a chaff cloud](https://raw.githubusercontent.com/SpaceEngineerSS/RadarSim/main/docs/assets/screens/demo.gif)
 
 1. `radarsim escort_jamming` opens two fighters coming in on a search radar,
    one of them with a jammer. Press <kbd>Space</kbd>.

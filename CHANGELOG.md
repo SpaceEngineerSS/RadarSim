@@ -2,7 +2,7 @@
 
 RadarSim follows [Semantic Versioning](https://semver.org/). Dates use ISO 8601.
 
-## [5.0.0] - unreleased
+## [5.0.0] - 2026-12-01
 
 The detection chain is rebuilt around the dwell of a scanning radar, the tracker
 knows how good each plot is, and the parts of the code that were never reachable
@@ -124,6 +124,9 @@ codes) are either connected or gone. Results differ from 4.0 for most scenarios;
   citing.
 - The Python examples of the documentation are run by the test suite and the
   console output it quotes is compared with the program's.
+- A 78-second film on the first page, made from runs of the engine with a
+  fixed seed, and the documentation typeset as a PDF manual attached to the
+  release.
 
 ### Tooling
 
