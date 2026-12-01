@@ -203,3 +203,31 @@ def binary_integration_pd(
 def optimum_binary_m(n_pulses: int) -> int:
     """Second threshold near the optimum M = 1.5 sqrt(N) (Skolnik 2001, Sec. 2.6)."""
     return int(np.clip(round(1.5 * np.sqrt(n_pulses)), 1, n_pulses))
+
+
+def independent_samples(
+    n_pulses: int, prf_hz: float, wavelength_m: float, velocity_spread_mps: float
+) -> float:
+    """
+    Equivalent number of independent power samples among ``n_pulses`` echoes of
+    clutter with a Gaussian velocity spectrum of standard deviation sigma_v.
+
+    The Doppler spectrum has sigma_f = 2 sigma_v / lambda, so the field
+    correlation after a lag tau is exp(-2 pi^2 sigma_f^2 tau^2) and, for a
+    Gaussian process, the correlation of the detected power is its square. The
+    mean of n samples with correlation r_k has the variance of
+
+        n_e = n / (1 + 2 sum_{k=1}^{n-1} (1 - k/n) r_k)
+
+    independent ones.
+    """
+    if n_pulses < 1 or prf_hz <= 0.0 or wavelength_m <= 0.0 or velocity_spread_mps < 0.0:
+        raise ValueError("invalid dwell or spectrum parameters")
+    if n_pulses == 1:
+        return 1.0
+    sigma_f = 2.0 * velocity_spread_mps / wavelength_m
+    lags = np.arange(1, n_pulses)
+    power_correlation = np.exp(-4.0 * np.pi**2 * sigma_f**2 * (lags / prf_hz) ** 2)
+    return float(
+        n_pulses / (1.0 + 2.0 * np.sum((1.0 - lags / n_pulses) * power_correlation))
+    )

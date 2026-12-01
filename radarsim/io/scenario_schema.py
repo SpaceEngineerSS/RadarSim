@@ -33,6 +33,10 @@ SCHEMA: Dict[str, Any] = {
         "power_watts": None,
         "prf_hz": None,
         "pulse_width_s": None,
+        "prf_stagger": None,
+        "resolve_range_ambiguity": None,
+        "instrumented_range_km": None,
+        "scan_rate_rpm": None,  # pre-4.0 place of antenna.scan_rate_rpm
         "system_losses_db": None,
         "antenna": {
             "gain_db": None,
@@ -47,6 +51,10 @@ SCHEMA: Dict[str, Any] = {
             "sector_az_max_deg": None,
             "scan_speed_deg_s": None,
             "stare_azimuth_deg": None,
+            "elevation_pattern": None,
+            "elevation_boresight_deg": None,
+            "elevation_min_deg": None,
+            "elevation_max_deg": None,
         },
         "receiver": {
             "noise_figure_db": None,
@@ -165,7 +173,13 @@ SCHEMA: Dict[str, Any] = {
         "angle_noise_std_rad": None,
         "scan_gated_detection": None,
         "cfar": {"type": None, "guard_cells": None, "reference_cells": None},
-        "mti": {"enabled": None, "threshold_mps": None},
+        # mti.threshold_mps is read from pre-5.0 files and ignored: the canceller
+        # response replaces the fixed velocity notch.
+        "mti": {"enabled": None, "order": None, "threshold_mps": None},
+        "earth_curvature": None,
+        "multipath": {"enabled": None, "rms_height_m": None},
+        "false_alarms": None,
+        "integration": {"mode": None, "m": None},
         "monopulse": {"enabled": None},
         "tracker": {"process_noise_mps2": None, "confirm_hits": None, "max_misses": None},
         "eccm": {"frequency_agility": None},

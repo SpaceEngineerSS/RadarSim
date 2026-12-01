@@ -1,7 +1,7 @@
 """
 Analysis helpers built on the engine's own physics.
 
-``coverage_curve`` evaluates single-look SNR and Pd against range for a probe
+``coverage_curve`` evaluates the SNR and Pd of one dwell against range for a probe
 target by running the same per-look chain the simulation uses (propagation,
 clutter, pulse compression, CFAR loss, receiver limiting, Swerling Pd), so the
 curve and the live picture can never disagree.
@@ -15,8 +15,7 @@ import numpy as np
 
 from radarsim.physics.rcs import SwerlingModel
 
-from .engine import SimulationEngine
-from .objects import MotionModel, Target
+from .engine import DetectionResult, SimulationEngine
 
 
 @dataclass(frozen=True)
@@ -41,6 +40,19 @@ def _crossing(ranges: np.ndarray, pd: np.ndarray, level: float) -> Optional[floa
     return float(r0 + (level - p0) * (r1 - r0) / (p1 - p0)) if p1 != p0 else float(r0)
 
 
+# Engine attributes outside the constructor that shape a look.
+PROCESSING_SETTINGS = (
+    "mti_enabled",
+    "mti_order",
+    "multipath_enabled",
+    "multipath_rms_height_m",
+    "integration_mode",
+    "binary_m",
+    "monopulse_enabled",
+    "frequency_agility_enabled",
+)
+
+
 def probe_engine(engine: SimulationEngine) -> SimulationEngine:
     """Copy of ``engine``'s radar, environment and processing without targets."""
     probe = SimulationEngine(
@@ -62,16 +74,45 @@ def probe_engine(engine: SimulationEngine) -> SimulationEngine:
         land_gamma_db=engine.land_gamma_db,
         ground_relative_permittivity=engine.ground_relative_permittivity,
         ground_rms_height_m=engine.ground_rms_height_m,
-        scan_gated_detection=False,
+        scan_gated_detection=engine.scan_gated_detection,
         rain_height_m=engine.rain_height_m,
         clutter_velocity_spread_mps=engine.clutter_velocity_spread_mps,
         clutter_sectors=list(engine.clutter_sectors),
         cfar=engine.cfar,
+        earth_curvature=engine.earth_curvature,
     )
-    probe.mti_enabled = engine.mti_enabled
-    probe.mti_threshold_mps = 0.0  # report the probe's Pd, not the notch
+    for name in PROCESSING_SETTINGS:
+        setattr(probe, name, getattr(engine, name))
     probe.enable_tracking = False
     return probe
+
+
+def _probe_look(
+    probe: SimulationEngine,
+    ground_range_m: float,
+    azimuth_deg: float,
+    altitude_m: float,
+    rcs_m2: float,
+    swerling: int,
+    radial_speed_mps: float,
+    draw: bool,
+) -> DetectionResult:
+    """One dwell of ``probe`` on an inbound point target of the given mean RCS."""
+    origin = probe.radar.position
+    az = np.radians(azimuth_deg)
+    direction = np.array([np.sin(az), np.cos(az), 0.0])
+    if probe.radar.scan_rate_rad_s <= 0.0:
+        probe.radar.antenna_azimuth = az  # a staring beam is taken to point at the probe
+    position = np.array([origin[0], origin[1], altitude_m]) + ground_range_m * direction
+    return probe.evaluate_look(
+        position,
+        -radial_speed_mps * direction,
+        rcs_m2,
+        SwerlingModel(swerling),
+        target_id=1,
+        jammers=[],
+        draw=draw,
+    )
 
 
 def coverage_curve(
@@ -82,32 +123,21 @@ def coverage_curve(
     azimuth_deg: float = 0.0,
     max_range_m: float = 200e3,
     points: int = 160,
+    radial_speed_mps: float = 200.0,
 ) -> CoverageCurve:
-    """SNR and Pd of one look against range for a probe target (no jamming)."""
+    """
+    SNR and Pd of one dwell against range for a probe target (no jamming).
+
+    The probe flies towards the radar at ``radial_speed_mps``, which matters
+    only with MTI on (the canceller response depends on it).
+    """
     ranges = np.linspace(max_range_m / points, max_range_m, points)
-    origin = probe.radar.position
-    az = np.radians(azimuth_deg)
     snr = np.empty(points)
     pd = np.empty(points)
     for index, ground_range in enumerate(ranges):
-        target = Target(
-            1,
-            position=np.array(
-                [
-                    origin[0] + ground_range * np.sin(az),
-                    origin[1] + ground_range * np.cos(az),
-                    altitude_m,
-                ]
-            ),
-            velocity=np.array([0.0, -200.0, 0.0]),  # moving, so MTI passes it
-            rcs_m2=rcs_m2,
-            swerling_model=SwerlingModel(swerling),
-            motion_model=MotionModel.STATIC,
+        result = _probe_look(
+            probe, ground_range, azimuth_deg, altitude_m, rcs_m2, swerling, radial_speed_mps, False
         )
-        probe.targets = [target]
-        probe.state.targets = {1: target}
-        probe._last_looks.clear()
-        result = probe.step(1e-6)[0]
         snr[index] = result.snr_db
         pd[index] = result.pd
     return CoverageCurve(
@@ -152,22 +182,10 @@ def monte_carlo_pd(
     probe.rng = np.random.default_rng(seed)
     empirical = np.empty(len(ranges_m))
     theory = np.empty(len(ranges_m))
-    origin = probe.radar.position
     for index, ground_range in enumerate(ranges_m):
-        target = Target(
-            1,
-            position=np.array([origin[0], origin[1] + ground_range, altitude_m]),
-            velocity=np.array([0.0, -200.0, 0.0]),
-            rcs_m2=rcs_m2,
-            swerling_model=SwerlingModel(swerling),
-            motion_model=MotionModel.STATIC,
-        )
-        probe.targets = [target]
-        probe.state.targets = {1: target}
         hits = 0
         for _ in range(looks_per_point):
-            probe._last_looks.clear()
-            result = probe.step(1e-6)[0]
+            result = _probe_look(probe, ground_range, 0.0, altitude_m, rcs_m2, swerling, 200.0, True)
             hits += int(result.is_detected)
         empirical[index] = hits / looks_per_point
         theory[index] = result.pd

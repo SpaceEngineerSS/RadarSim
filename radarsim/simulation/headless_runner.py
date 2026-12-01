@@ -98,6 +98,8 @@ class SimulationConfig:
             pulses_integrated=self.pulses_integrated,
             seed=self.seed,
             scan_gated_detection=False,
+            # Antenna and target sit on the z = 0 plane; range is the only geometry.
+            earth_curvature=False,
         )
 
 

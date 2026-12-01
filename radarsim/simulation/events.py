@@ -21,6 +21,7 @@ class EventKind(Enum):
     JAMMED = "jammed"  # noise jamming costs more than JAMMED_LOSS_DB
     BURN_THROUGH = "burn_through"  # detected while still being jammed
     MODEL_LIMIT = "model_limit"  # a model was skipped outside its validity range
+    RANGE_AMBIGUOUS = "range_ambiguous"  # echo from beyond c / (2 PRF), shown folded
 
 
 # Jamming loss above which a look counts as jammed [dB].

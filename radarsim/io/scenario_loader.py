@@ -26,7 +26,7 @@ Usage:
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
 import yaml
@@ -147,6 +147,13 @@ class RadarConfig:
     sector_az_max_deg: float = 60.0
     scan_speed_deg_s: Optional[float] = None
     stare_azimuth_deg: float = 0.0
+    elevation_pattern: str = "stacked"
+    elevation_boresight_deg: float = 0.0
+    elevation_min_deg: float = -90.0
+    elevation_max_deg: float = 90.0
+    resolve_range_ambiguity: bool = False
+    instrumented_range_m: Optional[float] = None
+    prf_stagger: Tuple[float, ...] = ()
 
     def __post_init__(self) -> None:
         positive = {
@@ -296,7 +303,13 @@ class ScenarioConfig:
     cfar_guard_cells: int = 2
     cfar_reference_cells: int = 16
     mti_enabled: bool = False
-    mti_threshold_mps: float = 15.0
+    mti_order: int = 1
+    multipath_enabled: bool = False
+    multipath_rms_height_m: Optional[float] = None
+    false_alarms_enabled: bool = True
+    earth_curvature: bool = True
+    integration_mode: str = "noncoherent"
+    binary_m: Optional[int] = None
     monopulse_enabled: bool = False
     frequency_agility_enabled: bool = False
     tracker_process_noise_mps2: float = 10.0
@@ -312,6 +325,14 @@ class ScenarioConfig:
             raise ValueError("pulses_integrated must be at least 1")
         if self.cfar_type is not None and self.cfar_type not in CFAR_TYPES:
             raise ValueError(f"simulation.cfar.type must be one of {CFAR_TYPES}")
+        if self.mti_order not in (1, 2, 3):
+            raise ValueError("simulation.mti.order must be 1, 2 or 3")
+        if self.integration_mode not in ("noncoherent", "binary"):
+            raise ValueError("simulation.integration.mode must be 'noncoherent' or 'binary'")
+        if self.binary_m is not None and self.binary_m < 1:
+            raise ValueError("simulation.integration.m must be at least 1")
+        if self.multipath_rms_height_m is not None and self.multipath_rms_height_m < 0.0:
+            raise ValueError("simulation.multipath.rms_height_m cannot be negative")
 
 
 # Backwards-compatible name (the headless runner has its own SimulationConfig).
@@ -383,6 +404,8 @@ class ScenarioLoader:
         sim = self._section("simulation")
         cfar = sim.get("cfar") or {}
         mti = sim.get("mti") or {}
+        multipath = sim.get("multipath") or {}
+        integration = sim.get("integration") or {}
         tracker = sim.get("tracker") or {}
         primaries = self._parse_targets()
         targets = primaries + self._parse_expendables(primaries)
@@ -409,7 +432,17 @@ class ScenarioLoader:
             cfar_guard_cells=int(cfar.get("guard_cells", 2)),
             cfar_reference_cells=int(cfar.get("reference_cells", 16)),
             mti_enabled=bool(mti.get("enabled", False)),
-            mti_threshold_mps=float(mti.get("threshold_mps", 15.0)),
+            mti_order=int(mti.get("order", 1)),
+            multipath_enabled=bool(multipath.get("enabled", False)),
+            multipath_rms_height_m=(
+                float(multipath["rms_height_m"])
+                if multipath.get("rms_height_m") is not None
+                else None
+            ),
+            false_alarms_enabled=bool(sim.get("false_alarms", True)),
+            earth_curvature=bool(sim.get("earth_curvature", True)),
+            integration_mode=str(integration.get("mode", "noncoherent")).lower(),
+            binary_m=int(integration["m"]) if integration.get("m") is not None else None,
             monopulse_enabled=bool((sim.get("monopulse") or {}).get("enabled", False)),
             frequency_agility_enabled=bool(
                 (sim.get("eccm") or {}).get("frequency_agility", False)
@@ -480,6 +513,17 @@ class ScenarioLoader:
             sector_az_max_deg=float(antenna.get("sector_az_max_deg", 60.0)),
             scan_speed_deg_s=float(scan_speed) if scan_speed is not None else None,
             stare_azimuth_deg=float(antenna.get("stare_azimuth_deg", 0.0)),
+            elevation_pattern=str(antenna.get("elevation_pattern", "stacked")).lower(),
+            elevation_boresight_deg=float(antenna.get("elevation_boresight_deg", 0.0)),
+            elevation_min_deg=float(antenna.get("elevation_min_deg", -90.0)),
+            elevation_max_deg=float(antenna.get("elevation_max_deg", 90.0)),
+            resolve_range_ambiguity=bool(radar.get("resolve_range_ambiguity", False)),
+            instrumented_range_m=(
+                float(radar["instrumented_range_km"]) * 1000.0
+                if radar.get("instrumented_range_km") is not None
+                else None
+            ),
+            prf_stagger=tuple(float(v) for v in (radar.get("prf_stagger") or ())),
         )
 
     def _parse_targets(self) -> List[TargetConfig]:
@@ -747,6 +791,13 @@ class ScenarioLoader:
             sector_az_max_deg=rc.sector_az_max_deg,
             scan_speed_deg_s=rc.scan_speed_deg_s,
             stare_azimuth_deg=rc.stare_azimuth_deg,
+            elevation_pattern=rc.elevation_pattern,
+            elevation_boresight_deg=rc.elevation_boresight_deg,
+            elevation_min_deg=rc.elevation_min_deg,
+            elevation_max_deg=rc.elevation_max_deg,
+            resolve_range_ambiguity=rc.resolve_range_ambiguity,
+            instrumented_range_m=rc.instrumented_range_m,
+            prf_stagger=rc.prf_stagger,
         )
 
         targets = []
@@ -835,9 +886,15 @@ class ScenarioLoader:
                 if cfg.cfar_type
                 else None
             ),
+            earth_curvature=cfg.earth_curvature,
         )
         engine.mti_enabled = cfg.mti_enabled
-        engine.mti_threshold_mps = cfg.mti_threshold_mps
+        engine.mti_order = cfg.mti_order
+        engine.multipath_enabled = cfg.multipath_enabled
+        engine.multipath_rms_height_m = cfg.multipath_rms_height_m
+        engine.false_alarms_enabled = cfg.false_alarms_enabled
+        engine.integration_mode = cfg.integration_mode
+        engine.binary_m = cfg.binary_m
         engine.monopulse_enabled = cfg.monopulse_enabled
         engine.frequency_agility_enabled = cfg.frequency_agility_enabled
         if engine.track_manager is not None:

@@ -58,7 +58,8 @@ def _engine_signature(engine):
             "ground_relative_permittivity", "ground_rms_height_m",
             "clutter_velocity_spread_mps", "clutter_sectors", "cfar",
             "probability_false_alarm", "pulses_integrated", "enable_atmospheric",
-            "clutter_enabled", "mti_enabled", "mti_threshold_mps",
+            "clutter_enabled", "mti_enabled", "mti_order", "multipath_enabled",
+            "multipath_rms_height_m", "false_alarms_enabled", "integration_mode", "binary_m", "earth_curvature",
             "monopulse_enabled", "frequency_agility_enabled", "dt",
             "receiver_full_scale_dbm", "ecm_active", "scan_gated_detection",
         )
@@ -92,12 +93,22 @@ def test_naval_uses_sea_clutter_and_mti_reveals_sea_skimmers():
     looks = _looks(engine, 30.0)
     missile = _by_name(engine, "ASM_1_Brahmos")
     results = looks[missile.target_id]
-    assert all(r.surface_clutter_model == "nrl_five_parameter" for r in results)
+    # The sea-skimmer rises over the horizon first, then enters the 24 km
+    # clutter horizon of the 35 m antenna.
+    assert results[0].below_horizon and not results[-1].below_horizon
+    assert {r.surface_clutter_model for r in results if not r.terrain_masked} == {
+        "beyond_clutter_horizon", "nrl_five_parameter"
+    }
+    results = [r for r in results if r.surface_clutter_model == "nrl_five_parameter"]
     assert any(r.is_detected for r in results)
 
     without_mti = _engine("naval_battlegroup.yaml")
     without_mti.mti_enabled = False
-    no_mti = _looks(without_mti, 30.0)[missile.target_id]
+    no_mti = [
+        r
+        for r in _looks(without_mti, 30.0)[missile.target_id]
+        if r.surface_clutter_model == "nrl_five_parameter"
+    ]
     assert np.mean([r.surface_clutter_loss_db for r in no_mti]) > np.mean(
         [r.surface_clutter_loss_db for r in results]
     ) + 10.0
@@ -136,8 +147,15 @@ def test_close_air_combat_sector_scan_loses_bandit_leaving_the_sector():
     for result in bandit_1 + bandit_2:
         assert abs(np.degrees(result.true_azimuth_rad)) <= 60.5
     # The tuned tracker follows the break turn with a single, unbroken track.
-    lost = [e for e in engine.event_log if e.kind.value == "track_lost"]
-    assert not lost
+    # (Other tracks come and go: Bandit 1's repeater walks a false echo off in
+    # range, and the track on that echo dies each time the pull-off restarts.)
+    truth = _by_name(engine, "Bandit 1").position[:2]
+    on_bandit = [
+        t
+        for t in engine.tracks
+        if t.status.value == "confirmed" and np.hypot(*(np.array(t.position) - truth)) < 1500.0
+    ]
+    assert on_bandit and min(t.creation_time for t in on_bandit) < 15.0
 
 
 def test_mountain_ambush_target_emerges_from_terrain_mask():

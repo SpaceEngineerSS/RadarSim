@@ -30,7 +30,8 @@ radar:
   receiver:
     noise_figure_db: 3.5
     bandwidth_hz: 1.0e6
-  position: {x_m: 0, y_m: 0, z_m: 30}
+  # Hilltop site: from 120 m the surface is visible, and returns clutter, out to 45 km.
+  position: {x_m: 0, y_m: 0, z_m: 120}
 
 targets:
   - name: "Low Flyer 1"
@@ -95,4 +96,3 @@ simulation:
     reference_cells: 24
   mti:
     enabled: true
-    threshold_mps: 10

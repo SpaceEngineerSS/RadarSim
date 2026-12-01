@@ -13,14 +13,14 @@ def test_f16_scenario_parameters_reach_engine():
     engine = loader.create_simulation_engine()
 
     assert engine.radar.frequency_hz == pytest.approx(3.0e9)
-    assert engine.radar.prf_hz == pytest.approx(2000.0)
-    assert engine.radar.pulse_width_s == pytest.approx(2.0e-6)
-    assert engine.radar.receiver_bandwidth_hz == pytest.approx(100.0e6)
+    assert engine.radar.prf_hz == pytest.approx(1500.0)
+    assert engine.radar.pulse_width_s == pytest.approx(6.5e-6)
+    assert engine.radar.receiver_bandwidth_hz == pytest.approx(2.0e6)
     assert engine.radar.noise_figure_db == pytest.approx(3.0)
     assert engine.receiver_full_scale_dbm == pytest.approx(-20.0)
-    assert engine._radar_params.noise_bandwidth == pytest.approx(100.0e6)
-    assert engine._radar_params.prf == pytest.approx(2000.0)
-    assert engine._radar_params.pulse_width == pytest.approx(2.0e-6)
+    assert engine._radar_params.noise_bandwidth == pytest.approx(2.0e6)
+    assert engine._radar_params.prf == pytest.approx(1500.0)
+    assert engine._radar_params.pulse_width == pytest.approx(6.5e-6)
     assert engine.probability_false_alarm == pytest.approx(1.0e-6)
     assert engine.clutter_enabled is True
     assert engine.terrain_type == "rural"

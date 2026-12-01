@@ -177,6 +177,7 @@ def build_noise_jamming_engine(frequency_agility=False, receiver_full_scale_dbm=
         [target],
         enable_atmospheric=False,
         receiver_full_scale_dbm=receiver_full_scale_dbm,
+        earth_curvature=False,  # antenna and target both at z = 0
     )
     engine.set_ecm_mode(True, "noise_spot")
     engine.frequency_agility_enabled = frequency_agility

@@ -110,7 +110,7 @@ def test_sea_clutter_outside_the_nrl_band_is_rejected_at_construction():
 
 def test_retuning_out_of_the_sea_clutter_band_is_reported_not_raised():
     engine = SimulationEngine(
-        _radar(scan_rate_rpm=0.0), [_target()], dt=0.1, seed=1,
+        _radar(scan_rate_rpm=0.0), [_target(position=(0.0, 8_000.0, 300.0))], dt=0.1, seed=1,
         enable_clutter=True, terrain_type="sea", scan_gated_detection=False,
     )
     engine.radar.frequency_hz = 0.3e9

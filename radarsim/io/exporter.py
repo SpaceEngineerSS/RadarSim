@@ -125,12 +125,27 @@ def _radar(engine) -> Dict[str, Any]:
         antenna["scan_speed_deg_s"] = float(radar.scan_speed_deg_s)
     elif radar.scan_type.value == "stare":
         antenna["stare_azimuth_deg"] = float(np.degrees(radar.stare_azimuth_rad))
+    if radar.elevation_pattern != "stacked":
+        antenna["elevation_pattern"] = radar.elevation_pattern
+        antenna["elevation_boresight_deg"] = float(np.degrees(radar.elevation_boresight_rad))
+    if radar.elevation_min_rad > -np.pi / 2:
+        antenna["elevation_min_deg"] = float(np.degrees(radar.elevation_min_rad))
+    if radar.elevation_max_rad < np.pi / 2:
+        antenna["elevation_max_deg"] = float(np.degrees(radar.elevation_max_rad))
+    waveform: Dict[str, Any] = {}
+    if radar.resolve_range_ambiguity:
+        waveform["resolve_range_ambiguity"] = True
+    if radar._instrumented_range_m is not None:
+        waveform["instrumented_range_km"] = float(radar._instrumented_range_m) / 1000.0
+    if radar.prf_stagger:
+        waveform["prf_stagger"] = [float(v) for v in radar.prf_stagger]
     return {
         "name": str(radar.radar_id),
         "frequency_hz": float(radar.frequency_hz),
         "power_watts": float(radar.power_watts),
         "prf_hz": float(radar.prf_hz),
         "pulse_width_s": float(radar.pulse_width_s),
+        **waveform,
         "system_losses_db": float(radar.system_losses_db),
         "antenna": antenna,
         "receiver": {
@@ -244,7 +259,8 @@ def _simulation(engine) -> Dict[str, Any]:
         "range_noise_std_m": float(engine.range_noise_std),
         "angle_noise_std_rad": float(engine.angle_noise_std),
         "scan_gated_detection": bool(engine.scan_gated_detection),
-        "mti": {"enabled": bool(engine.mti_enabled), "threshold_mps": float(engine.mti_threshold_mps)},
+        "mti": {"enabled": bool(engine.mti_enabled), "order": int(engine.mti_order)},
+        "false_alarms": bool(engine.false_alarms_enabled),
         "monopulse": {"enabled": bool(engine.monopulse_enabled)},
         "eccm": {"frequency_agility": bool(engine.frequency_agility_enabled)},
     }
@@ -254,6 +270,16 @@ def _simulation(engine) -> Dict[str, Any]:
             "confirm_hits": int(engine.track_manager.confirm_hits),
             "max_misses": int(engine.track_manager.max_misses),
         }
+    if not engine.earth_curvature:
+        sim["earth_curvature"] = False
+    if engine.multipath_enabled:
+        sim["multipath"] = {"enabled": True}
+        if engine.multipath_rms_height_m is not None:
+            sim["multipath"]["rms_height_m"] = float(engine.multipath_rms_height_m)
+    if engine.integration_mode != "noncoherent":
+        sim["integration"] = {"mode": engine.integration_mode}
+        if engine.binary_m is not None:
+            sim["integration"]["m"] = int(engine.binary_m)
     if engine.seed is not None:
         sim["seed"] = int(engine.seed)
     if engine.cfar is not None:

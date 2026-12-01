@@ -504,6 +504,13 @@ class Radar:
         sector_az_max_deg: float = 60.0,
         scan_speed_deg_s: Optional[float] = None,
         stare_azimuth_deg: float = 0.0,
+        elevation_pattern: str = "stacked",
+        elevation_boresight_deg: float = 0.0,
+        elevation_min_deg: float = -90.0,
+        elevation_max_deg: float = 90.0,
+        resolve_range_ambiguity: bool = False,
+        instrumented_range_m: Optional[float] = None,
+        prf_stagger: Tuple[float, ...] = (),
     ):
         """
         Initialize radar.
@@ -531,6 +538,19 @@ class Radar:
             sector_az_min_deg, sector_az_max_deg: Sector limits, clockwise from North
             scan_speed_deg_s: Sector scan speed (default: scan_rate_rpm * 6)
             stare_azimuth_deg: Pointing direction in stare mode
+            elevation_pattern: How the antenna covers elevation.
+                "stacked": beams of width beamwidth_el follow the target between
+                elevation_min_deg and elevation_max_deg (3-D radar, phased array);
+                "csc2": one fan beam, full gain from the boresight to half a
+                beamwidth above it and cosecant-squared up to elevation_max_deg;
+                "pencil": one Gaussian beam fixed at elevation_boresight_deg
+            elevation_boresight_deg: Elevation of the beam axis (csc2, pencil)
+            elevation_min_deg, elevation_max_deg: Elevation coverage limits
+            resolve_range_ambiguity: True if the waveform (PRF switching, FM
+                ranging) removes the range ambiguity; otherwise echoes from beyond
+                c/(2 PRF) are reported folded into the first interval
+            instrumented_range_m: Largest displayed range (default c/(2 PRF))
+            prf_stagger: Relative pulse intervals of a staggered PRF, e.g. (25, 30, 27, 31)
         """
         positive_parameters = {
             "frequency_hz": frequency_hz,
@@ -587,6 +607,21 @@ class Radar:
         self.sector_az_max_rad = np.radians(sector_az_max_deg)
         self.scan_speed_deg_s = scan_speed_deg_s
         self.stare_azimuth_rad = np.radians(stare_azimuth_deg)
+        if elevation_pattern not in ("stacked", "csc2", "pencil"):
+            raise ValueError("elevation_pattern must be 'stacked', 'csc2' or 'pencil'")
+        if not elevation_min_deg < elevation_max_deg:
+            raise ValueError("elevation_min_deg must be below elevation_max_deg")
+        if instrumented_range_m is not None and instrumented_range_m <= 0.0:
+            raise ValueError("instrumented_range_m must be positive")
+        if any(interval <= 0.0 for interval in prf_stagger):
+            raise ValueError("prf_stagger intervals must be positive")
+        self.elevation_pattern = elevation_pattern
+        self.elevation_boresight_rad = np.radians(elevation_boresight_deg)
+        self.elevation_min_rad = np.radians(elevation_min_deg)
+        self.elevation_max_rad = np.radians(elevation_max_deg)
+        self.resolve_range_ambiguity = bool(resolve_range_ambiguity)
+        self._instrumented_range_m = instrumented_range_m
+        self.prf_stagger = tuple(float(v) for v in prf_stagger)
 
         # Kinematic state
         if velocity is None:
@@ -661,6 +696,43 @@ class Radar:
             width_deg = np.degrees(self.sector_az_max_rad - self.sector_az_min_rad)
             return 2.0 * width_deg / self.scan_speed_deg_s
         return 0.0
+
+    @property
+    def unambiguous_range_m(self) -> float:
+        return 299792458.0 / (2.0 * self.prf_hz)
+
+    @property
+    def instrumented_range_m(self) -> float:
+        """Largest range the receiver displays: the unambiguous range unless set."""
+        if self._instrumented_range_m is not None:
+            return self._instrumented_range_m
+        return self.unambiguous_range_m
+
+    @property
+    def scan_rate_rad_s(self) -> float:
+        """Angular speed of the beam; zero for a staring antenna."""
+        if self.scan_type == ScanType.CIRCULAR:
+            return self.scan_rate_rpm * 2.0 * np.pi / 60.0
+        if self.scan_type == ScanType.SECTOR and self.scan_speed_deg_s is not None:
+            return float(np.radians(self.scan_speed_deg_s))
+        return 0.0
+
+    def elevation_gain(self, elevation_rad: float) -> float:
+        """One-way power gain toward ``elevation_rad`` relative to the peak gain."""
+        if not self.elevation_min_rad <= elevation_rad <= self.elevation_max_rad:
+            return 0.0 if self.elevation_pattern == "stacked" else 10.0 ** (self.sidelobe_level_db / 10.0)
+        if self.elevation_pattern == "stacked":
+            return 1.0
+        floor = 10.0 ** (self.sidelobe_level_db / 10.0)
+        offset = elevation_rad - self.elevation_boresight_rad
+        gaussian = float(np.exp(-4.0 * np.log(2.0) * (offset / self.beamwidth_el_rad) ** 2))
+        if self.elevation_pattern == "pencil" or offset <= 0.0:
+            return max(gaussian, floor)
+        # Cosecant-squared: flat for half a beamwidth above the axis, then shaped.
+        shaped_from = max(self.elevation_boresight_rad + 0.5 * self.beamwidth_el_rad, 1e-3)
+        if elevation_rad <= shaped_from:
+            return 1.0
+        return max(float((np.sin(shaped_from) / np.sin(elevation_rad)) ** 2), floor)
 
     def beam_swept(self, azimuth_rad: float) -> bool:
         """
@@ -768,6 +840,13 @@ class Radar:
             "sector_az_max_deg": float(np.degrees(self.sector_az_max_rad)),
             "scan_speed_deg_s": self.scan_speed_deg_s,
             "stare_azimuth_deg": float(np.degrees(self.stare_azimuth_rad)),
+            "elevation_pattern": self.elevation_pattern,
+            "elevation_boresight_deg": float(np.degrees(self.elevation_boresight_rad)),
+            "elevation_min_deg": float(np.degrees(self.elevation_min_rad)),
+            "elevation_max_deg": float(np.degrees(self.elevation_max_rad)),
+            "resolve_range_ambiguity": self.resolve_range_ambiguity,
+            "instrumented_range_m": self.instrumented_range_m,
+            "prf_stagger": list(self.prf_stagger),
         }
 
 

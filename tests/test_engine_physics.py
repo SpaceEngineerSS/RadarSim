@@ -93,7 +93,7 @@ def test_high_target_sees_less_surface_clutter_than_low_target():
     def clutter_loss(altitude_m: float) -> float:
         engine = SimulationEngine(
             _radar(beamwidth_el_deg=3.0),
-            [_target([0.0, 20_000.0, altitude_m])],
+            [_target([0.0, 9_000.0, altitude_m])],  # inside the 13 km clutter horizon of a 10 m mast
             enable_clutter=True,
             scan_gated_detection=False,
             enable_atmospheric=False,
@@ -119,7 +119,7 @@ def test_mti_reduces_clutter_loss():
     def loss(mti: bool) -> float:
         engine = SimulationEngine(
             _radar(),
-            [_target([0.0, 15_000.0, 30.0], velocity=[0.0, -150.0, 0.0])],
+            [_target([0.0, 9_000.0, 30.0], velocity=[0.0, -150.0, 0.0])],
             enable_clutter=True,
             scan_gated_detection=False,
         )

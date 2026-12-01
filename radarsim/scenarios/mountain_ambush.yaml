@@ -67,4 +67,3 @@ simulation:
   # clears the ridge; switch MTI off from the Advanced menu to see it.
   mti:
     enabled: true
-    threshold_mps: 5

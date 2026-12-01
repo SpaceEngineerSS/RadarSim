@@ -85,6 +85,33 @@ def apply_receiver_hard_limiter(
     )
 
 
+def jammer_received_power_watts(
+    erp_watts: float,
+    range_m: float,
+    wavelength_m: float,
+    receive_gain: float,
+    bandwidth_ratio: float = 1.0,
+    loss_db: float = 0.0,
+) -> float:
+    """
+    Noise power a jammer puts into the receiver band [W].
+
+    One-way link: J = ERP G_r lambda^2 / ((4 pi)^2 R^2 L) min(1, B_r / B_j),
+    with G_r the gain of the radar antenna in the jammer's direction and the
+    bandwidth ratio the share of the jammer's spectrum inside the receiver.
+    """
+    if min(erp_watts, range_m, wavelength_m, receive_gain, bandwidth_ratio) <= 0.0:
+        raise ValueError("power, range, wavelength, gain and bandwidth ratio must be positive")
+    return float(
+        erp_watts
+        * receive_gain
+        * wavelength_m**2
+        / ((4.0 * np.pi) ** 2 * range_m**2)
+        * min(1.0, bandwidth_ratio)
+        * 10.0 ** (-loss_db / 10.0)
+    )
+
+
 @numba.jit(nopython=True, cache=True)
 def _calculate_jsr_jit(
     jammer_power: float,

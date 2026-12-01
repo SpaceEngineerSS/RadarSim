@@ -36,6 +36,10 @@ radar:
     y_m: 0
     z_m: 20000          # Interceptor at 20km altitude
   prf_hz: 100000        # 100 kHz PRF needed for unambiguous Doppler
+  # c / (2 PRF) is 1.5 km: a high-PRF seeker ranges by FM or PRF switching, and
+  # still loses the echo whenever it returns while the transmitter is on.
+  resolve_range_ambiguity: true
+  instrumented_range_km: 80
   pulse_width_s: 0.5e-6
 
 # Hypersonic Glide Vehicle target
@@ -76,3 +80,5 @@ simulation:
   enable_atmospheric_loss: true
   enable_clutter: false
   pfa: 1.0e-5           # Higher false alarm acceptable for terminal phase
+  # A seeker in track examines the range gate around its target, not every cell.
+  false_alarms: false

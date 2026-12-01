@@ -46,9 +46,9 @@ targets:
     rcs_m2: 50000       # Massive RCS (flight deck, island, aircraft)
     swerling_model: 0   # Non-fluctuating (huge stable target)
     initial_position:
-      x_m: 80000        # 80 km
+      x_m: 38000        # 38 km, inside the 45 km horizon of the two ships
       y_m: 0
-      z_m: 0            # Waterline
+      z_m: 25           # Height of the island and mast
     velocity:
       vx_mps: -8        # Closing at 15 knots
       vy_mps: 0
@@ -133,8 +133,7 @@ simulation:
   enable_atmospheric_loss: true
   enable_clutter: true
   pfa: 1.0e-6
-  # Two-pulse MTI: sea clutter (sigma_v ~ 1 m/s) is cancelled; the carrier
-  # (8 m/s) and the sea-skimmers closing at 280-900 m/s pass the notch.
+  # Two-pulse MTI: sea clutter (sigma_v ~ 1 m/s) is cancelled. The carrier at
+  # 8 m/s sits deep in the canceller notch; the sea-skimmers do not.
   mti:
     enabled: true
-    threshold_mps: 5

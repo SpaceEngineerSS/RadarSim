@@ -22,6 +22,9 @@ radar:
   power_watts: 20000
   prf_hz: 10000
   pulse_width_s: 5.0e-6
+  # Medium PRF: 15 km unambiguous, resolved over several PRFs in the dwell.
+  resolve_range_ambiguity: true
+  instrumented_range_km: 80
   antenna:
     gain_db: 42
     beamwidth_az_deg: 1.2

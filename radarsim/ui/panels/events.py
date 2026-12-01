@@ -26,7 +26,7 @@ MAX_ROWS = 2000
 CATEGORIES = {
     "all": None,
     "tracks": {EventKind.TRACK_INITIATED, EventKind.TRACK_CONFIRMED, EventKind.TRACK_LOST},
-    "detections": {EventKind.FIRST_DETECTION, EventKind.DEPLOYED},
+    "detections": {EventKind.FIRST_DETECTION, EventKind.DEPLOYED, EventKind.RANGE_AMBIGUOUS},
     "ew": {EventKind.JAMMED, EventKind.BURN_THROUGH},
     "terrain": {EventKind.MASKED, EventKind.UNMASKED},
 }

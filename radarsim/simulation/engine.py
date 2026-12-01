@@ -20,18 +20,38 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
 
-from radarsim.physics.atmospheric import ITU_R_P676
 from radarsim.physics.clutter import ClutterModel
 from radarsim.physics.constants import SPEED_OF_LIGHT
+from radarsim.physics.dwell import (
+    apparent_range_m,
+    beam_shape_loss_db,
+    binary_integration_pd,
+    eclipsing_factor,
+    gaussian_pattern_gain,
+    hits_per_scan,
+    independent_samples,
+    integration_improvement_factor,
+    mti_response,
+    optimum_binary_m,
+)
 from radarsim.physics.ecm import (
     DRFMConfig,
     DRFMJammer,
     DRFMState,
     ECMSimulator,
     apply_receiver_hard_limiter,
+    jammer_received_power_watts,
 )
 from radarsim.physics.geometry import azimuth_from_enu, enu_from_polar, wrap_to_pi
 from radarsim.physics.metrics import calculate_pd_swerling, cfar_loss_db
+from radarsim.physics.propagation import (
+    beyond_horizon,
+    grazing_angle_rad,
+    propagation_factor,
+    sea_permittivity,
+    sea_rms_height_m,
+    slant_path_gas_attenuation_db,
+)
 from radarsim.physics.radar_equation import (
     RadarParameters,
     calculate_received_power,
@@ -77,7 +97,18 @@ class DetectionResult:
     pd: float  # Probability of detection
 
     illuminated: bool = True  # Beam swept the target during this step
-    terrain_masked: bool = False
+    terrain_masked: bool = False  # No line of sight (terrain or the horizon)
+    below_horizon: bool = False
+    apparent_range_m: float = float("nan")  # Range the receiver assigns to the echo
+    range_trip: int = 0  # Pulses transmitted between this echo's pulse and its return
+    pulses_integrated: int = 1
+    beam_shape_loss_db: float = 0.0
+    elevation_pattern_loss_db: float = 0.0
+    propagation_factor_db: float = 0.0  # Multipath, 40 log10(F)
+    eclipsing_loss_db: float = 0.0
+    mti_response_db: float = 0.0
+    range_sigma_m: float = float("nan")  # 1-sigma accuracy of this measurement
+    azimuth_sigma_rad: float = float("nan")
     atmospheric_loss_db: float = 0.0
     rain_attenuation_db: float = 0.0
     surface_clutter_loss_db: float = 0.0
@@ -109,6 +140,15 @@ class DetectionResult:
             "pd": self.pd,
             "illuminated": self.illuminated,
             "terrain_masked": self.terrain_masked,
+            "below_horizon": self.below_horizon,
+            "apparent_range_m": self.apparent_range_m,
+            "range_trip": self.range_trip,
+            "pulses_integrated": self.pulses_integrated,
+            "beam_shape_loss_db": self.beam_shape_loss_db,
+            "elevation_pattern_loss_db": self.elevation_pattern_loss_db,
+            "propagation_factor_db": self.propagation_factor_db,
+            "eclipsing_loss_db": self.eclipsing_loss_db,
+            "mti_response_db": self.mti_response_db,
             "atmospheric_loss_db": self.atmospheric_loss_db,
             "rain_attenuation_db": self.rain_attenuation_db,
             "surface_clutter_loss_db": self.surface_clutter_loss_db,
@@ -155,6 +195,7 @@ class FalseTarget:
 
     # Unique ID for this false target
     false_id: int = -1
+    last_look_time: float = float("-inf")
 
     def is_expired(self, current_time: float) -> bool:
         """Check if false target has expired."""
@@ -229,8 +270,19 @@ DEFAULT_RAIN_HEIGHT_M = 3360.0
 LAND_CLUTTER_SIGMA_V_MPS = 0.25
 SEA_CLUTTER_SIGMA_V_MPS = 1.0
 
-# The simple engine MTI is a two-pulse (single delay-line) canceller.
-MTI_CANCELLER_ORDER = 1
+# Velocity spread of rain echoes (turbulence and wind shear across the beam);
+# a mid value of the 1 to 4 m/s Nathanson (1991) tabulates for precipitation.
+RAIN_CLUTTER_SIGMA_V_MPS = 2.0
+
+# Angle accuracy sigma = theta_3 / (k sqrt(2 SNR)); k = 1.6 is the slope of a
+# beam-splitting estimate on a scanning beam (Barton 2005, radar measurement).
+ANGLE_ERROR_SLOPE = 1.6
+
+# Target id carried by a plot that no echo produced.
+FALSE_ALARM_ID = -1
+
+# Noise plots drawn in one step at most; a guard against absurd Pfa settings.
+MAX_FALSE_ALARMS_PER_STEP = 64
 
 # Frequency-agile band the barrage jammer must cover, as a carrier fraction.
 FREQUENCY_AGILITY_BANDWIDTH_FRACTION = 0.1
@@ -333,6 +385,7 @@ class SimulationEngine:
         clutter_velocity_spread_mps: Optional[float] = None,
         clutter_sectors: Optional[List[ClutterSector]] = None,
         cfar: Optional[CFARConfig] = None,
+        earth_curvature: bool = True,
     ):
         """
         Initialize simulation engine.
@@ -367,6 +420,9 @@ class SimulationEngine:
                 (None = land/sea default by terrain type)
             clutter_sectors: Regions overriding ``terrain_type`` (first match wins)
             cfar: Adaptive-threshold detector; its CFAR loss is applied to Pd
+            earth_curvature: Smooth 4/3-Earth horizon and grazing angles. Off, the
+                surface is a plane through z = 0 (bench geometries with the
+                antenna at the origin)
         """
         if dt <= 0.0:
             raise ValueError("dt must be greater than zero")
@@ -397,7 +453,11 @@ class SimulationEngine:
         self.dt = dt
         self._seed = seed
         self.rng = np.random.default_rng(seed)
+        # Noise plots draw from their own stream, so switching them on or off
+        # leaves the detections of the targets as they were.
+        self._alarm_rng = self._spawn_alarm_rng(seed)
         self.scan_gated_detection = scan_gated_detection
+        self.earth_curvature = earth_curvature
         self.rain_height_m = rain_height_m
         self.clutter_velocity_spread_mps = clutter_velocity_spread_mps
         self.clutter_sectors: List[ClutterSector] = list(clutter_sectors or [])
@@ -498,9 +558,22 @@ class SimulationEngine:
         if problems:
             raise ValueError("; ".join(problems))
 
-        # MTI: Moving Target Indication - filters slow/stationary targets
+        # MTI: an n-delay canceller ahead of the detector (see dwell.mti_response)
         self.mti_enabled = False
-        self.mti_threshold_mps = 15.0  # Targets slower than this are rejected
+        self.mti_order = 1
+
+        # Two-ray multipath over the surface (see propagation.propagation_factor);
+        # the rms height defaults to the sea state or the ground roughness.
+        self.multipath_enabled = False
+        self.multipath_rms_height_m: Optional[float] = None
+
+        # Threshold crossings by noise alone become plots and reach the tracker.
+        self.false_alarms_enabled = True
+
+        # "noncoherent": the detector sums the pulses of the dwell;
+        # "binary": M-of-N second threshold (binary_m None = optimum M).
+        self.integration_mode = "noncoherent"
+        self.binary_m: Optional[int] = None
 
         # ECCM: Electronic Counter-Countermeasures
         self.frequency_agility_enabled = False
@@ -529,6 +602,13 @@ class SimulationEngine:
         self._last_false_generation: Dict[int, float] = {}
         self._burned_through: set = set()
         self._warned_models: set = set()
+        self._ambiguous_targets: set = set()
+
+    @staticmethod
+    def _spawn_alarm_rng(seed: Optional[int]) -> np.random.Generator:
+        if seed is None:
+            return np.random.default_rng()
+        return np.random.default_rng(np.random.SeedSequence(seed).spawn(1)[0])
 
     @property
     def seed(self) -> Optional[int]:
@@ -539,6 +619,7 @@ class SimulationEngine:
     def seed(self, value: Optional[int]) -> None:
         self._seed = value
         self.rng = np.random.default_rng(value)
+        self._alarm_rng = self._spawn_alarm_rng(value)
 
     @property
     def receiver_full_scale_power_watts(self) -> float:
@@ -566,6 +647,10 @@ class SimulationEngine:
             problems.append("The false-alarm probability must lie between 0 and 1")
         if self.pulses_integrated < 1:
             problems.append("At least one pulse must be integrated")
+        if getattr(self, "integration_mode", "noncoherent") not in ("noncoherent", "binary"):
+            problems.append("integration_mode must be 'noncoherent' or 'binary'")
+        if self.radar.pulse_width_s * self.radar.prf_hz >= 1.0:
+            problems.append("The pulse is longer than the pulse repetition interval")
         return problems
 
     def _oh1992_applicable(self, frequency_ghz: float, grazing_rad: float) -> bool:
@@ -985,8 +1070,24 @@ class SimulationEngine:
             self._masked_targets.discard(tid)
         if result.terrain_masked != was_masked:
             kind = EventKind.MASKED if result.terrain_masked else EventKind.UNMASKED
-            verb = "hidden by terrain" if result.terrain_masked else "clear of terrain"
+            if result.below_horizon:
+                verb = "below the radar horizon"
+            elif result.terrain_masked:
+                verb = "hidden by terrain"
+            else:
+                verb = "in line of sight"
             self._emit(kind, f"{target.name} {verb}", target_id=tid)
+        ambiguous = result.range_trip > 0 and not self.radar.resolve_range_ambiguity
+        if not ambiguous:
+            self._ambiguous_targets.discard(tid)
+        elif result.is_detected and tid not in self._ambiguous_targets:
+            self._ambiguous_targets.add(tid)
+            self._emit(
+                EventKind.RANGE_AMBIGUOUS,
+                f"{target.name} at {result.true_range_m / 1000:.1f} km is beyond the unambiguous "
+                f"range and shows at {result.apparent_range_m / 1000:.1f} km",
+                target_id=tid,
+            )
         jammed = result.jammer_loss_db > JAMMED_LOSS_DB
         was_jammed = tid in self._jammed_targets
         if jammed:
@@ -1085,23 +1186,691 @@ class SimulationEngine:
             )
         return self._cfar_loss_cache[1]
 
+    # ------------------------------------------------------------------ dwell
+
+    @property
+    def effective_pulses(self) -> int:
+        """
+        Pulses integrated in one dwell.
+
+        ``pulses_integrated`` is what the processor is set to; a scanning beam
+        cannot deliver more than theta_az PRF / omega_scan hits on a point.
+        """
+        if not self.scan_gated_detection:
+            return self.pulses_integrated
+        hits = hits_per_scan(self.radar.beamwidth_rad, self.radar.prf_hz, self.radar.scan_rate_rad_s)
+        return int(max(1, min(self.pulses_integrated, np.floor(hits))))
+
+    @property
+    def dwell_time_s(self) -> float:
+        return self.effective_pulses / self.radar.prf_hz
+
+    def _azimuth_gain(self, azimuth_rad: float) -> Tuple[float, float]:
+        """
+        Two-way azimuth pattern gain of a look and the beam-shape loss in it [dB].
+
+        A scanning beam is evaluated as it crosses the target, so the integrated
+        pulses straddle the axis and lose the beam-shape loss; a staring beam
+        keeps whatever off-axis angle the target has.
+        """
+        radar = self.radar
+        if not self.scan_gated_detection:
+            return 1.0, 0.0
+        if radar.scan_rate_rad_s > 0.0:
+            hits = hits_per_scan(radar.beamwidth_rad, radar.prf_hz, radar.scan_rate_rad_s)
+            loss_db = beam_shape_loss_db(self.effective_pulses / hits)
+            return 10.0 ** (-loss_db / 10.0), loss_db
+        one_way = gaussian_pattern_gain(
+            wrap_to_pi(azimuth_rad - radar.antenna_azimuth), radar.beamwidth_rad, radar.sidelobe_level_db
+        )
+        return one_way**2, -20.0 * np.log10(one_way)
+
+    def _surface_reflection(self, azimuth_rad: float, range_m: float) -> Tuple[complex, float]:
+        """Permittivity and rms height of the reflecting surface for multipath."""
+        terrain_type, _ = self._surface_class(azimuth_rad, range_m)
+        if _is_water(terrain_type):
+            permittivity = sea_permittivity(self.radar.wavelength)
+            rms = sea_rms_height_m(self.sea_state)
+        else:
+            permittivity = self.ground_relative_permittivity
+            rms = self.ground_rms_height_m
+        if self.multipath_rms_height_m is not None:
+            rms = self.multipath_rms_height_m
+        return permittivity, rms
+
+    def _gas_loss_db(self, elevation_rad: float, range_m: float, two_way: bool = True) -> float:
+        """Gaseous absorption along the slant path (ITU-R P.676 valid from 1 GHz)."""
+        frequency_ghz = self.radar.frequency_hz / 1e9
+        if not self.enable_atmospheric or frequency_ghz < 1.0 or range_m <= 100.0:
+            return 0.0
+        return slant_path_gas_attenuation_db(
+            frequency_ghz,
+            max(float(self.radar.position[2]), 0.0),
+            elevation_rad,
+            range_m,
+            self.atmospheric_temperature_c,
+            self.atmospheric_pressure_hpa,
+            self.water_vapor_density_g_m3,
+            two_way=two_way,
+        )
+
+    def _line_of_sight(self, position: np.ndarray, range_m: float) -> Tuple[bool, bool]:
+        """(hidden by terrain, below the smooth-Earth horizon) for a point."""
+        radar_position = self.radar.position
+        ground_range = float(np.hypot(position[0] - radar_position[0], position[1] - radar_position[1]))
+        below_horizon = self.earth_curvature and beyond_horizon(
+            max(float(radar_position[2]), 0.0), max(float(position[2]), 0.0), ground_range
+        )
+        masked = False
+        if not below_horizon and self.enable_terrain_masking and self.terrain is not None:
+            visible, _, _ = self.terrain.check_line_of_sight(radar_position, position)
+            masked = not visible
+        return masked, below_horizon
+
+    def _jammer_states(self) -> List[Dict[str, Any]]:
+        """Noise jammers radiating this step, with what the radar needs to know of each."""
+        states: List[Dict[str, Any]] = []
+        if not self.ecm_active:
+            return states
+        for target in self.active_targets:
+            if not (
+                target.jammer_active
+                and target.jammer_power_watts > 0.0
+                and "noise" in self.effective_ecm_type(target)
+            ):
+                continue
+            geom = self.radar.calculate_target_geometry(target.position, target.velocity)
+            masked, below_horizon = self._line_of_sight(target.position, geom["range_m"])
+            if masked or below_horizon or geom["range_m"] < 1.0:
+                continue
+            bandwidth = target.jammer_bandwidth_hz
+            if self.frequency_agility_enabled:
+                # A noise jammer cannot follow pulse-to-pulse agility and has to
+                # cover the whole agile band.
+                bandwidth = max(bandwidth, FREQUENCY_AGILITY_BANDWIDTH_FRACTION * self.radar.frequency_hz)
+            rain_db = 0.0
+            rain_path_m = self._rain_path_length_m(
+                float(self.radar.position[2]), float(target.position[2]), geom["range_m"]
+            )
+            frequency_ghz = self.radar.frequency_hz / 1e9
+            if self.rain_rate_mm_hr > 0.0 and rain_path_m > 100.0 and frequency_ghz >= 1.0:
+                rain_db = ITU_R_P838.path_attenuation(
+                    rain_path_m / 1000.0,
+                    frequency_ghz,
+                    self.rain_rate_mm_hr,
+                    elevation_angle_deg=geom["elevation_deg"],
+                    polarization_tilt_deg=self.radar.polarization_tilt_deg,
+                    two_way=False,
+                )
+            states.append(
+                {
+                    "target_id": target.target_id,
+                    "azimuth": geom["azimuth_rad"],
+                    "elevation": geom["elevation_rad"],
+                    "on_axis_watts": jammer_received_power_watts(
+                        erp_watts=target.jammer_power_watts,
+                        range_m=geom["range_m"],
+                        wavelength_m=self.radar.wavelength,
+                        receive_gain=10.0 ** (self.radar.antenna_gain_db / 10.0),
+                        bandwidth_ratio=self.radar.receiver_bandwidth_hz / bandwidth,
+                        loss_db=self._gas_loss_db(geom["elevation_rad"], geom["range_m"], two_way=False)
+                        + rain_db
+                        + 0.5 * self.radar.system_losses_db,
+                    ),
+                }
+            )
+        return states
+
+    def _jamming_power_watts(
+        self, jammers: List[Dict[str, Any]], beam_azimuth: float, beam_elevation: float
+    ) -> float:
+        """Noise power all jammers put into the receiver with the beam at the given angles."""
+        radar = self.radar
+        floor = 10.0 ** (radar.sidelobe_level_db / 10.0)
+        total = 0.0
+        for jammer in jammers:
+            d_az = wrap_to_pi(jammer["azimuth"] - beam_azimuth)
+            d_el = jammer["elevation"] - beam_elevation
+            main = np.exp(
+                -4.0 * np.log(2.0) * ((d_az / radar.beamwidth_rad) ** 2 + (d_el / radar.beamwidth_el_rad) ** 2)
+            )
+            total += jammer["on_axis_watts"] * max(float(main), floor)
+        return total
+
+    def evaluate_look(
+        self,
+        position: np.ndarray,
+        velocity: np.ndarray,
+        rcs: float,
+        swerling_model: SwerlingModel,
+        target_id: int,
+        jammers: Optional[List[Dict[str, Any]]] = None,
+        illuminated: bool = True,
+        draw: bool = True,
+    ) -> DetectionResult:
+        """
+        Run the detection chain for one dwell on an echo at ``position``.
+
+        Geometry and line of sight; absorption, antenna pattern, multipath and
+        eclipsing on the thermal SNR; the MTI response; surface and rain clutter;
+        noise jamming through main lobe and sidelobes; the receiver limiter; then
+        the Swerling Pd for the pulses of the dwell. With ``draw`` the detection
+        decision and the measurement noise are sampled from the engine's
+        generator; without it the result carries Pd only (analysis).
+        """
+        radar = self.radar
+        geom = radar.calculate_target_geometry(position, velocity)
+        range_m = geom["range_m"]
+        freq_ghz = radar.frequency_hz / 1e9
+        radar_z = float(radar.position[2])
+        target_z = float(position[2])
+        if jammers is None:
+            jammers = self._jammer_states()
+
+        terrain_masked, below_horizon = self._line_of_sight(position, range_m)
+        hidden = terrain_masked or below_horizon
+
+        # Propagation losses
+        atm_loss_db = self._gas_loss_db(geom["elevation_rad"], range_m)
+        rain_loss_db = 0.0
+        rain_path_m = self._rain_path_length_m(radar_z, target_z, range_m)
+        if self.rain_rate_mm_hr > 0.0 and rain_path_m > 100.0 and freq_ghz >= 1.0:
+            rain_loss_db = ITU_R_P838.path_attenuation(
+                rain_path_m / 1000.0,
+                freq_ghz,
+                self.rain_rate_mm_hr,
+                elevation_angle_deg=geom["elevation_deg"],
+                polarization_tilt_deg=radar.polarization_tilt_deg,
+                two_way=True,
+            )
+        propagation_loss_db = atm_loss_db + rain_loss_db
+
+        # Antenna pattern, multipath and eclipsing scale the echo itself.
+        elevation_gain = radar.elevation_gain(geom["elevation_rad"])
+        azimuth_gain, beam_shape_db = self._azimuth_gain(geom["azimuth_rad"])
+        apparent_range, trip = apparent_range_m(range_m, radar.prf_hz)
+        eclipse = eclipsing_factor(range_m, radar.prf_hz, radar.pulse_width_s)
+        beyond_instrumented = (
+            radar.resolve_range_ambiguity and range_m > radar.instrumented_range_m
+        )
+        propagation_factor_db = 0.0
+        if self.multipath_enabled and not hidden:
+            permittivity, rms_height = self._surface_reflection(geom["azimuth_rad"], range_m)
+            ground_range = float(np.hypot(position[0] - radar.position[0], position[1] - radar.position[1]))
+            geometry_grazing = np.arctan2(max(radar_z, 0.0) + max(target_z, 0.0), max(ground_range, 1.0))
+            # The reflected ray leaves the antenna below the horizon by about the
+            # grazing angle; the elevation pattern weights it accordingly.
+            reflected_gain = radar.elevation_gain(-geometry_grazing)
+            direct_field = np.sqrt(elevation_gain) if elevation_gain > 0.0 else 0.0
+            factor = propagation_factor(
+                max(radar_z, 0.0),
+                max(target_z, 0.0),
+                ground_range,
+                radar.wavelength,
+                permittivity,
+                rms_height,
+                "V" if abs(radar.polarization_tilt_deg) > 45.0 else "H",
+                direct_pattern=1.0,
+                reflected_pattern=(np.sqrt(reflected_gain) / direct_field) if direct_field > 0.0 else 0.0,
+            )
+            propagation_factor_db = 40.0 * np.log10(max(factor, 1e-6))
+        echo_factor = (
+            elevation_gain**2
+            * azimuth_gain
+            * eclipse**2
+            * 10.0 ** (propagation_factor_db / 10.0)
+        )
+        if beyond_instrumented:
+            echo_factor = 0.0
+
+        # MTI: the canceller weights the echo by its Doppler relative to the
+        # surface; noise passes with unit gain.
+        mti_response_db = 0.0
+        mti_gain = 1.0
+        ground_radial_velocity = geom["radial_velocity_mps"]
+        if self.mti_enabled:
+            if range_m > 1e-6:
+                line_of_sight = (np.asarray(position, dtype=float) - radar.position) / range_m
+                ground_radial_velocity = float(np.dot(velocity, line_of_sight))
+            mti_gain = max(
+                mti_response(
+                    ground_radial_velocity,
+                    radar.wavelength,
+                    radar.prf_hz,
+                    self.mti_order,
+                    radar.prf_stagger,
+                ),
+                1e-12,
+            )
+            mti_response_db = 10.0 * np.log10(mti_gain)
+
+        # Inverse SNR terms referred to the matched-filter output of one pulse
+        # (Richards 2005, Secs. 2.4 and 4.6): thermal noise and noise jamming are
+        # white over the receiver band and gain nothing from pulse compression;
+        # clutter is an echo of the same waveform and compresses like the target.
+        compression_gain = self.pulse_compression_gain
+        n_pulses = self.effective_pulses
+        # The Pd calculation integrates n_pulses independent noise samples.
+        # Clutter decorrelates more slowly, so each clutter term is weighted by
+        # the integration gain it does not receive.
+        integration_gain = integration_improvement_factor(n_pulses, self.probability_false_alarm)
+        inverse_noise = inverse_clutter = inverse_jamming = 0.0
+        clutter_to_signal_input = 0.0
+        signal_input_power_watts = 0.0
+        visible = False
+        if hidden or echo_factor <= 0.0:
+            snr_db = MASKED_SNR_DB
+            input_snr = 0.0
+        else:
+            params = self._radar_params
+            input_snr = echo_factor * 10.0 ** (
+                calculate_snr(params, rcs, range_m, atmospheric_loss_db=propagation_loss_db) / 10.0
+            )
+            signal_input_power_watts = echo_factor * calculate_received_power(
+                params, rcs, range_m, atmospheric_loss_db=propagation_loss_db
+            )
+            inverse_noise = 1.0 / (input_snr * compression_gain * mti_gain)
+            visible = True
+            snr_db = -10.0 * np.log10(inverse_noise)
+
+        # Surface clutter in the target's range cell, entering through the
+        # elevation pattern and reduced by the MTI improvement factor.
+        clutter_snr_loss_db = 0.0
+        surface_sigma0_db = None
+        surface_cell_area_m2 = 0.0
+        surface_clutter_rcs_m2 = 0.0
+        surface_clutter_model = "disabled"
+        clutter_range_m = range_m if radar.resolve_range_ambiguity else apparent_range
+        if clutter_range_m <= 100.0:
+            geometric_grazing = -1.0
+        elif self.earth_curvature:
+            geometric_grazing = grazing_angle_rad(max(radar_z, 0.0), clutter_range_m)
+        else:
+            geometric_grazing = float(np.arcsin(np.clip(max(radar_z, 0.0) / clutter_range_m, 0.0, 1.0)))
+        if self.clutter_enabled and visible and geometric_grazing > 0.0:
+            (
+                surface_sigma0_db,
+                surface_cell_area_m2,
+                surface_clutter_rcs_m2,
+                mti_improvement,
+                surface_spread_mps,
+                surface_clutter_model,
+            ) = self._surface_clutter(geom, clutter_range_m, geometric_grazing)
+            # Clutter in the same range cell is eclipsed with the echo; the
+            # echo alone carries its pattern, beam-shape and multipath factors.
+            surface_ratio = surface_clutter_rcs_m2 * eclipse**2 / (rcs * echo_factor)
+            if surface_ratio > 0.0:
+                thermal_snr_db = snr_db
+                clutter_to_signal_input += surface_ratio
+                inverse_clutter += (
+                    self._clutter_weight(n_pulses, surface_spread_mps)
+                    * surface_ratio
+                    / (mti_improvement * mti_gain)
+                )
+                snr_db = -10.0 * np.log10(inverse_noise + inverse_clutter)
+                clutter_snr_loss_db = thermal_snr_db - snr_db
+            surface_clutter_rcs_m2 /= mti_improvement
+        elif self.clutter_enabled and visible and clutter_range_m > 100.0:
+            surface_clutter_model = "beyond_clutter_horizon"
+
+        # Noise jamming from every active jammer, through whichever part of the
+        # pattern points at it while the beam is on this echo.
+        jammer_snr_loss_db = 0.0
+        jsr_db = None
+        if visible and jammers:
+            jamming_watts = self._jamming_power_watts(jammers, geom["azimuth_rad"], geom["elevation_rad"])
+            if jamming_watts > 0.0:
+                jsr = jamming_watts / signal_input_power_watts
+                jsr_db = float(10.0 * np.log10(jsr))
+                pre_jamming_snr_db = snr_db
+                inverse_jamming = jsr / (compression_gain * mti_gain)
+                snr_db = -10.0 * np.log10(inverse_noise + inverse_clutter + inverse_jamming)
+                jammer_snr_loss_db = pre_jamming_snr_db - snr_db
+
+        # Rain volume clutter in the target's resolution cell
+        rain_clutter_loss_db = 0.0
+        if self.rain_rate_mm_hr > 0.0 and range_m > 100.0 and target_z < self.rain_height_m and visible:
+            eta = ClutterModel.rain_reflectivity_marshall_palmer(self.rain_rate_mm_hr, freq_ghz)
+            rain_clutter_rcs = ClutterModel.volume_clutter_rcs(
+                eta,
+                range_m,
+                radar.beamwidth_rad,
+                self.compressed_pulse_width_s,
+                elevation_beamwidth_rad=radar.beamwidth_el_rad,
+            )
+            if rain_clutter_rcs > 0.0:
+                pre_volume_clutter_snr_db = snr_db
+                # Rain fills the beam at the target's elevation, so the elevation
+                # pattern and eclipsing are common to both. Its mean Doppler is
+                # the wind's, not zero: the canceller is taken to pass it with
+                # the average (unit) gain.
+                rain_ratio = rain_clutter_rcs * elevation_gain**2 * eclipse**2 / (rcs * echo_factor)
+                clutter_to_signal_input += rain_ratio
+                inverse_clutter += (
+                    self._clutter_weight(n_pulses, RAIN_CLUTTER_SIGMA_V_MPS) * rain_ratio / mti_gain
+                )
+                snr_db = -10.0 * np.log10(inverse_noise + inverse_clutter + inverse_jamming)
+                rain_clutter_loss_db = pre_volume_clutter_snr_db - snr_db
+
+        # Receiver hard limiter
+        receiver_input_power_dbm = None
+        receiver_headroom_db = None
+        receiver_clipping_loss_db = 0.0
+        receiver_overloaded = False
+        if visible:
+            # The limiter sits ahead of pulse compression and the canceller:
+            # the clutter echo is still spread over the full pulse, i.e.
+            # compression_gain times its compressed-cell power, and uncancelled.
+            inverse_input = (
+                1.0 / input_snr
+                + inverse_jamming * compression_gain * mti_gain
+                + clutter_to_signal_input * compression_gain
+            )
+            limiter = apply_receiver_hard_limiter(
+                signal_input_power_watts,
+                signal_input_power_watts * inverse_input,
+                self.receiver_full_scale_power_watts,
+            )
+            snr_db -= limiter.clipping_loss_db
+            receiver_input_power_dbm = limiter.input_power_dbm
+            receiver_headroom_db = limiter.headroom_db
+            receiver_clipping_loss_db = limiter.clipping_loss_db
+            receiver_overloaded = limiter.overloaded
+
+        pd = self._calculate_pd(snr_db - self.cfar_loss_db, swerling_model, n_pulses=n_pulses)
+        is_detected = bool(draw and illuminated and self.rng.random() < pd)
+
+        measured_range = measured_az = measured_el = float("nan")
+        range_sigma = azimuth_sigma = float("nan")
+        if is_detected:
+            # Thermal accuracy of a matched-filter estimate, sigma = resolution /
+            # sqrt(2 SNR) with the SNR after integration (Barton 2005, Sec. 8.1),
+            # on top of the instrument's own error.
+            integrated_snr = max(10.0 ** (snr_db / 10.0) * integration_gain, 1.0)
+            resolution_m = SPEED_OF_LIGHT * self.compressed_pulse_width_s / 2.0
+            range_sigma = float(np.hypot(self.range_noise_std, resolution_m / np.sqrt(2.0 * integrated_snr)))
+            azimuth_sigma = float(
+                np.hypot(
+                    self.angle_noise_std,
+                    radar.beamwidth_rad / (ANGLE_ERROR_SLOPE * np.sqrt(2.0 * integrated_snr)),
+                )
+            )
+            reported_range = range_m if radar.resolve_range_ambiguity else apparent_range
+            measured_range = reported_range + self.rng.normal(0.0, range_sigma)
+            if self.monopulse_enabled:
+                # Sum/difference estimate relative to the current beam pointing;
+                # the elevation beam is assumed centred on the target.
+                monopulse = self._monopulse_estimator().measure_angle(
+                    radar.antenna_azimuth,
+                    geom["elevation_rad"],
+                    geom["azimuth_rad"],
+                    geom["elevation_rad"],
+                    snr_db=snr_db,
+                    rng=self.rng,
+                )
+                measured_az = monopulse.measured_azimuth_rad
+                measured_el = monopulse.measured_elevation_rad
+            else:
+                measured_az = wrap_to_pi(geom["azimuth_rad"] + self.rng.normal(0.0, azimuth_sigma))
+                elevation_sigma = float(
+                    np.hypot(
+                        self.angle_noise_std,
+                        radar.beamwidth_el_rad / (ANGLE_ERROR_SLOPE * np.sqrt(2.0 * integrated_snr)),
+                    )
+                )
+                measured_el = geom["elevation_rad"] + self.rng.normal(0.0, elevation_sigma)
+
+        return DetectionResult(
+            target_id=target_id,
+            time=self.current_time,
+            true_range_m=range_m,
+            true_azimuth_rad=geom["azimuth_rad"],
+            true_elevation_rad=geom["elevation_rad"],
+            true_velocity_mps=geom["radial_velocity_mps"],
+            true_rcs_m2=rcs,
+            measured_range_m=measured_range,
+            measured_azimuth_rad=measured_az,
+            measured_elevation_rad=measured_el,
+            snr_db=snr_db,
+            is_detected=is_detected,
+            pd=pd,
+            illuminated=illuminated,
+            terrain_masked=hidden,
+            below_horizon=below_horizon,
+            apparent_range_m=range_m if radar.resolve_range_ambiguity else apparent_range,
+            atmospheric_loss_db=atm_loss_db,
+            rain_attenuation_db=rain_loss_db,
+            surface_clutter_loss_db=clutter_snr_loss_db,
+            surface_sigma0_db=surface_sigma0_db,
+            surface_cell_area_m2=surface_cell_area_m2,
+            surface_clutter_rcs_m2=surface_clutter_rcs_m2,
+            surface_clutter_model=surface_clutter_model,
+            rain_clutter_loss_db=rain_clutter_loss_db,
+            pulse_compression_gain_db=10.0 * np.log10(compression_gain),
+            jammer_jsr_db=jsr_db,
+            jammer_loss_db=jammer_snr_loss_db,
+            receiver_input_power_dbm=receiver_input_power_dbm,
+            receiver_headroom_db=receiver_headroom_db,
+            receiver_clipping_loss_db=receiver_clipping_loss_db,
+            receiver_overloaded=receiver_overloaded,
+            pulses_integrated=n_pulses,
+            beam_shape_loss_db=beam_shape_db,
+            elevation_pattern_loss_db=-20.0 * np.log10(max(elevation_gain, 1e-12)),
+            propagation_factor_db=propagation_factor_db,
+            eclipsing_loss_db=-20.0 * np.log10(max(eclipse, 1e-12)),
+            mti_response_db=mti_response_db,
+            range_trip=trip,
+            range_sigma_m=range_sigma,
+            azimuth_sigma_rad=azimuth_sigma,
+        )
+
+    def _surface_clutter(
+        self, geom: Dict[str, float], range_m: float, geometric_grazing: float
+    ) -> Tuple[Optional[float], float, float, float, float, str]:
+        """
+        Surface clutter in one range cell.
+
+        Returns sigma0 [dB], the cell area [m^2], the clutter RCS ahead of the
+        canceller [m^2], the MTI improvement factor (linear, 1 without MTI), the
+        velocity spread of the clutter [m/s] and the name of the model used.
+        """
+        radar = self.radar
+        freq_ghz = radar.frequency_hz / 1e9
+        # Surface-cell geometry is undefined at exactly normal incidence (radar
+        # overhead), so the grazing angle is capped just below 90 deg.
+        geometric_grazing = min(geometric_grazing, np.radians(89.9))
+        terrain_type, sigma0_adjustment_db = self._surface_class(geom["azimuth_rad"], range_m)
+        is_water = _is_water(terrain_type)
+
+        if is_water and not NRL_MIN_FREQUENCY_GHZ <= freq_ghz <= NRL_MAX_FREQUENCY_GHZ:
+            # Outside the NRL model's band there is no sea reflectivity to use;
+            # the look goes ahead without it and the log says so.
+            if "sea_out_of_band" not in self._warned_models:
+                self._warned_models.add("sea_out_of_band")
+                self._emit(
+                    EventKind.MODEL_LIMIT,
+                    f"Sea clutter ignored: {freq_ghz:.2f} GHz is outside 0.5-35 GHz",
+                )
+            return None, 0.0, 0.0, 1.0, self._clutter_velocity_spread_mps(terrain_type), "sea_out_of_band"
+        if is_water:
+            model_grazing = np.clip(geometric_grazing, np.radians(0.1), np.radians(60.0))
+            sigma_h_db = ClutterModel.sea_clutter_sigma0(
+                model_grazing, sea_state=self.sea_state, frequency_ghz=freq_ghz, polarization="HH"
+            )
+            sigma_v_db = ClutterModel.sea_clutter_sigma0(
+                model_grazing, sea_state=self.sea_state, frequency_ghz=freq_ghz, polarization="VV"
+            )
+            model = "nrl_five_parameter"
+        elif self.ground_model == "oh1992" and self._oh1992_applicable(freq_ghz, geometric_grazing):
+            # Outside the Oh-1992 domain (frequency, incidence, roughness) the
+            # constant-gamma branch below is used instead.
+            model_grazing = geometric_grazing
+            sigma_h_db = ClutterModel.bare_soil_oh1992_sigma0(
+                model_grazing, freq_ghz, self.ground_relative_permittivity, self.ground_rms_height_m, "HH"
+            )
+            sigma_v_db = ClutterModel.bare_soil_oh1992_sigma0(
+                model_grazing, freq_ghz, self.ground_relative_permittivity, self.ground_rms_height_m, "VV"
+            )
+            model = "oh1992_bare_soil"
+        else:
+            model_grazing = max(geometric_grazing, np.radians(0.1))
+            sigma_h_db = ClutterModel.ground_clutter_sigma0(
+                model_grazing,
+                terrain_type=terrain_type,
+                frequency_ghz=freq_ghz,
+                polarization="HH",
+                gamma_db=self.land_gamma_db,
+            )
+            sigma_v_db = sigma_h_db
+            model = "constant_gamma"
+
+        tilt = np.radians(radar.polarization_tilt_deg)
+        sigma0_linear = (
+            10.0 ** (sigma_h_db / 10.0) * np.cos(tilt) ** 2
+            + 10.0 ** (sigma_v_db / 10.0) * np.sin(tilt) ** 2
+        ) * 10.0 ** (sigma0_adjustment_db / 10.0)
+        cell_area = ClutterModel.surface_resolution_cell_area(
+            range_m,
+            self.compressed_pulse_width_s,
+            radar.beamwidth_rad,
+            radar.beamwidth_el_rad,
+            model_grazing,
+        )
+        # The patch lies at depression angle -grazing. A stacked beam points at
+        # the target's elevation; a fixed beam keeps its own boresight.
+        if radar.elevation_pattern == "stacked":
+            pattern_gain = ClutterModel.elevation_two_way_gain(
+                geom["elevation_rad"] + geometric_grazing,
+                radar.beamwidth_el_rad,
+                radar.sidelobe_level_db,
+            )
+        else:
+            pattern_gain = radar.elevation_gain(-geometric_grazing) ** 2
+        clutter_rcs = sigma0_linear * cell_area * pattern_gain
+        # A moving platform sweeps the beam across the clutter's Doppler and
+        # widens its spectrum.
+        spread = self._clutter_velocity_spread_mps(terrain_type)
+        platform_speed = float(np.hypot(radar.state.velocity[0], radar.state.velocity[1]))
+        if platform_speed > 0.0:
+            course = np.arctan2(radar.state.velocity[0], radar.state.velocity[1])
+            spread = float(
+                np.hypot(
+                    spread,
+                    ClutterModel.platform_motion_spread_mps(
+                        platform_speed, radar.beamwidth_rad, geom["azimuth_rad"] - course
+                    ),
+                )
+            )
+        improvement = 1.0
+        if self.mti_enabled:
+            improvement = 10.0 ** (
+                ClutterModel.mti_improvement_factor_db(
+                    self.mti_order, radar.prf_hz, radar.wavelength, spread
+                )
+                / 10.0
+            )
+        sigma0_db = float(10.0 * np.log10(sigma0_linear)) if sigma0_linear > 0.0 else None
+        return sigma0_db, cell_area, clutter_rcs, improvement, spread, model
+
+    def _clutter_weight(self, n_pulses: int, velocity_spread_mps: float) -> float:
+        """
+        Factor by which a clutter-to-signal ratio counts against the per-pulse SNR.
+
+        Integration of n pulses improves signal-to-noise by I(n). Clutter with
+        n_e independent samples in the dwell improves only by I(n_e), so against
+        the noise reference it weighs I(n) / I(n_e): one for fast-decorrelating
+        clutter, I(n) for clutter frozen over the dwell.
+        """
+        if n_pulses <= 1:
+            return 1.0
+        independent = independent_samples(
+            n_pulses, self.radar.prf_hz, self.radar.wavelength, velocity_spread_mps
+        )
+        pfa = self.probability_false_alarm
+        return integration_improvement_factor(n_pulses, pfa) / integration_improvement_factor(
+            max(1, int(round(independent))), pfa
+        )
+
+    # ------------------------------------------------------------ false alarms
+
+    def _false_alarm_looks(self, dt: float) -> List[DetectionResult]:
+        """
+        Threshold crossings by noise alone in the cells examined during this step.
+
+        The beam covers swept angle / theta_az beam positions, each with
+        instrumented range / range resolution cells, and every cell crosses the
+        threshold with probability Pfa: the count is Poisson with that mean and
+        the plots are uniform over the cells (Skolnik 2001, Sec. 2.5).
+        """
+        radar = self.radar
+        if not (self.false_alarms_enabled and self.scan_gated_detection):
+            return []
+        resolution_m = SPEED_OF_LIGHT * self.compressed_pulse_width_s / 2.0
+        blind_m = SPEED_OF_LIGHT * radar.pulse_width_s / 2.0
+        max_range = radar.instrumented_range_m
+        if max_range <= blind_m:
+            return []
+        range_cells = (max_range - blind_m) / resolution_m
+        legs = radar.swept_legs
+        if legs:
+            beam_positions = sum(abs(sweep) for _, sweep in legs) / radar.beamwidth_rad
+        else:
+            beam_positions = min(dt / self.dwell_time_s, 1.0)  # at most one dwell is evaluated
+        expected = self.probability_false_alarm * range_cells * beam_positions
+        count = int(min(self._alarm_rng.poisson(expected), MAX_FALSE_ALARMS_PER_STEP))
+        looks: List[DetectionResult] = []
+        for _ in range(count):
+            if legs:
+                weights = np.array([abs(sweep) for _, sweep in legs])
+                start, sweep = legs[int(self._alarm_rng.choice(len(legs), p=weights / weights.sum()))]
+                azimuth = wrap_to_pi(start + sweep * self._alarm_rng.random())
+            else:
+                azimuth = wrap_to_pi(radar.antenna_azimuth + radar.beamwidth_rad * (self._alarm_rng.random() - 0.5))
+            range_m = float(self._alarm_rng.uniform(blind_m, max_range))
+            resolution_sigma = resolution_m / np.sqrt(12.0)
+            looks.append(
+                DetectionResult(
+                    target_id=FALSE_ALARM_ID,
+                    time=self.current_time,
+                    true_range_m=float("nan"),
+                    true_azimuth_rad=float("nan"),
+                    true_elevation_rad=float("nan"),
+                    true_velocity_mps=float("nan"),
+                    true_rcs_m2=0.0,
+                    measured_range_m=range_m,
+                    measured_azimuth_rad=float(azimuth),
+                    measured_elevation_rad=0.0,
+                    snr_db=float("nan"),
+                    is_detected=True,
+                    pd=self.probability_false_alarm,
+                    range_sigma_m=float(np.hypot(self.range_noise_std, resolution_sigma)),
+                    azimuth_sigma_rad=float(np.hypot(self.angle_noise_std, radar.beamwidth_rad / np.sqrt(12.0))),
+                )
+            )
+        return looks
+
+    def _plot_position(self, look: DetectionResult) -> Tuple[float, float]:
+        offset = enu_from_polar(
+            look.measured_range_m, look.measured_azimuth_rad, look.measured_elevation_rad
+        )
+        return (
+            float(self.radar.position[0] + offset[0]),
+            float(self.radar.position[1] + offset[1]),
+        )
+
     def step(self, dt: float = None) -> List[DetectionResult]:
         """
         Advance simulation by one time step.
 
-        Per target: geometry, propagation losses, terrain masking, thermal SNR
-        from the aspect-dependent *mean* RCS, surface/volume clutter, noise
-        jamming and receiver limiting. The Swerling Pd then averages over the
-        RCS fluctuation, so the fluctuation is not sampled a second time. A
-        detection opportunity exists only while the rotating beam sweeps the
-        target (scan-gated); detected targets yield noisy range/angle
-        measurements that feed the track-while-scan tracker.
+        Kinematics first; then one dwell on every target the beam sweeps during
+        the step (see ``evaluate_look``), on the jammers' false targets and on
+        empty cells that cross the threshold by noise; then the tracker.
 
         Args:
             dt: Time step [s] (uses default if None)
 
         Returns:
-            List of DetectionResult for this time step (one per target)
+            List of DetectionResult for this time step (one per active target)
         """
         if dt is None:
             dt = self.dt
@@ -1122,19 +1891,18 @@ class SimulationEngine:
                 jammer.step(dt)
 
         self._frame_count += 1
-        freq_ghz = self.radar.frequency_hz / 1e9
-        radar_z = float(self.radar.position[2])
-        tracker_detections: List[Tuple[float, float]] = []
+        tracker_plots: List[DetectionResult] = []
+        jammers = self._jammer_states()
+        staring = self.scan_gated_detection and self.radar.scan_rate_rad_s <= 0.0
 
-        # 2. Process each deployed target
+        # 2. One dwell on each target the beam reaches
         for target in self.active_targets:
-            geom = self.radar.calculate_target_geometry(
-                target.position, target.velocity
-            )
-            illuminated = (not self.scan_gated_detection) or self._beam_swept(
-                geom["azimuth_rad"]
-            )
+            geom = self.radar.calculate_target_geometry(target.position, target.velocity)
+            illuminated = (not self.scan_gated_detection) or self._beam_swept(geom["azimuth_rad"])
             previous = self._last_looks.get(target.target_id)
+            if illuminated and staring and previous is not None and previous.illuminated:
+                # A staring beam starts a new dwell only when the last one is over.
+                illuminated = self.current_time - previous.time >= self.dwell_time_s - 1e-9
             if not illuminated and previous is not None:
                 # The radar did not look at this target this step: its SNR is
                 # only re-measured on the next look (no new detection decision).
@@ -1155,377 +1923,29 @@ class SimulationEngine:
                 )
                 self.state.detections[target.target_id] = False
                 continue
-            range_m = geom["range_m"]
-            target_z = float(target.position[2])
-            rcs = target.mean_rcs(self.radar.position)
 
-            # Gaseous attenuation (ITU-R P.676 valid for 1-1000 GHz; negligible below)
-            atm_loss_db = 0.0
-            if self.enable_atmospheric and freq_ghz >= 1.0 and range_m > 100.0:
-                atm_loss_db = ITU_R_P676.total_attenuation(
-                    range_m / 1000.0,
-                    freq_ghz,
-                    temperature_c=self.atmospheric_temperature_c,
-                    pressure_hpa=ITU_R_P676.dry_air_pressure_hpa(
-                        self.atmospheric_pressure_hpa,
-                        self.atmospheric_temperature_c,
-                        self.water_vapor_density_g_m3,
-                    ),
-                    water_vapor_density=self.water_vapor_density_g_m3,
-                    two_way=True,
-                )
-
-            # Rain attenuation over the part of the path below the rain height
-            rain_loss_db = 0.0
-            rain_path_m = self._rain_path_length_m(radar_z, target_z, range_m)
-            if self.rain_rate_mm_hr > 0.0 and rain_path_m > 100.0 and freq_ghz >= 1.0:
-                rain_loss_db = ITU_R_P838.path_attenuation(
-                    rain_path_m / 1000.0,
-                    freq_ghz,
-                    self.rain_rate_mm_hr,
-                    elevation_angle_deg=geom["elevation_deg"],
-                    polarization_tilt_deg=self.radar.polarization_tilt_deg,
-                    two_way=True,
-                )
-            propagation_loss_db = atm_loss_db + rain_loss_db
-
-            # Terrain masking (line of sight)
-            terrain_masked = False
-            if self.enable_terrain_masking and self.terrain is not None:
-                is_visible, _, _ = self.terrain.check_line_of_sight(
-                    self.radar.position, target.position
-                )
-                terrain_masked = not is_visible
-
-            # The SNR chain works with inverse SNR terms referred to the matched-
-            # filter output (Richards 2005, Secs. 2.4 and 4.6): thermal noise and
-            # noise jamming are white over the receiver band and gain nothing from
-            # pulse compression, while clutter is an echo of the same waveform and
-            # is compressed like the target (its cell uses the compressed width).
-            compression_gain = self.pulse_compression_gain
-            inverse_noise = inverse_clutter = inverse_jamming = 0.0
-            if terrain_masked:
-                snr_db = MASKED_SNR_DB
-                input_snr = 0.0
-                signal_input_power_watts = None
-            else:
-                input_snr = 10.0 ** (
-                    calculate_snr(
-                        self._radar_params,
-                        rcs,
-                        range_m,
-                        atmospheric_loss_db=propagation_loss_db,
-                    )
-                    / 10.0
-                )
-                inverse_noise = 1.0 / (input_snr * compression_gain)
-                snr_db = -10.0 * np.log10(inverse_noise)
-                signal_input_power_watts = calculate_received_power(
-                    self._radar_params,
-                    rcs,
-                    range_m,
-                    atmospheric_loss_db=propagation_loss_db,
-                )
-
-            # Surface clutter in the target's range cell, entering through the
-            # elevation pattern (beam pointed at the target) and reduced by MTI.
-            clutter_snr_loss_db = 0.0
-            surface_sigma0_db = None
-            surface_cell_area_m2 = 0.0
-            surface_clutter_rcs_m2 = 0.0
-            surface_clutter_model = "disabled"
-            if self.clutter_enabled and range_m > 100.0 and not terrain_masked:
-                radar_height_m = max(radar_z, 0.0)
-                # Surface-cell geometry is undefined at exactly normal incidence
-                # (radar overhead), so cap the grazing angle just below 90 deg.
-                geometric_grazing = min(
-                    np.arcsin(np.clip(radar_height_m / range_m, 0.0, 1.0)),
-                    np.radians(89.9),
-                )
-                terrain_type, sigma0_adjustment_db = self._surface_class(
-                    geom["azimuth_rad"], range_m
-                )
-                is_water = _is_water(terrain_type)
-
-                if is_water and not NRL_MIN_FREQUENCY_GHZ <= freq_ghz <= NRL_MAX_FREQUENCY_GHZ:
-                    # Outside the NRL model's band there is no sea reflectivity to
-                    # use; the look goes ahead without it and the log says so.
-                    model_grazing = geometric_grazing
-                    sigma_h_db = sigma_v_db = -np.inf
-                    surface_clutter_model = "sea_out_of_band"
-                    if surface_clutter_model not in self._warned_models:
-                        self._warned_models.add(surface_clutter_model)
-                        self._emit(
-                            EventKind.MODEL_LIMIT,
-                            f"Sea clutter ignored: {freq_ghz:.2f} GHz is outside 0.5-35 GHz",
-                        )
-                elif is_water:
-                    model_grazing = np.clip(
-                        geometric_grazing, np.radians(0.1), np.radians(60.0)
-                    )
-                    sigma_h_db = ClutterModel.sea_clutter_sigma0(
-                        model_grazing,
-                        sea_state=self.sea_state,
-                        frequency_ghz=freq_ghz,
-                        polarization="HH",
-                    )
-                    sigma_v_db = ClutterModel.sea_clutter_sigma0(
-                        model_grazing,
-                        sea_state=self.sea_state,
-                        frequency_ghz=freq_ghz,
-                        polarization="VV",
-                    )
-                    surface_clutter_model = "nrl_five_parameter"
-                elif self.ground_model == "oh1992" and self._oh1992_applicable(
-                    freq_ghz, geometric_grazing
-                ):
-                    # Outside the Oh-1992 domain (frequency, incidence, roughness)
-                    # the constant-gamma branch below is used instead.
-                    model_grazing = geometric_grazing
-                    sigma_h_db = ClutterModel.bare_soil_oh1992_sigma0(
-                        model_grazing,
-                        freq_ghz,
-                        self.ground_relative_permittivity,
-                        self.ground_rms_height_m,
-                        "HH",
-                    )
-                    sigma_v_db = ClutterModel.bare_soil_oh1992_sigma0(
-                        model_grazing,
-                        freq_ghz,
-                        self.ground_relative_permittivity,
-                        self.ground_rms_height_m,
-                        "VV",
-                    )
-                    surface_clutter_model = "oh1992_bare_soil"
-                else:
-                    model_grazing = max(geometric_grazing, np.radians(0.1))
-                    sigma_h_db = ClutterModel.ground_clutter_sigma0(
-                        model_grazing,
-                        terrain_type=terrain_type,
-                        frequency_ghz=freq_ghz,
-                        polarization="HH",
-                        gamma_db=self.land_gamma_db,
-                    )
-                    sigma_v_db = sigma_h_db
-                    surface_clutter_model = "constant_gamma"
-
-                tilt = np.radians(self.radar.polarization_tilt_deg)
-                sigma0_linear = (
-                    10.0 ** (sigma_h_db / 10.0) * np.cos(tilt) ** 2
-                    + 10.0 ** (sigma_v_db / 10.0) * np.sin(tilt) ** 2
-                ) * 10.0 ** (sigma0_adjustment_db / 10.0)
-                surface_sigma0_db = (
-                    float(10.0 * np.log10(sigma0_linear)) if sigma0_linear > 0.0 else None
-                )
-                surface_cell_area_m2 = ClutterModel.surface_resolution_cell_area(
-                    range_m,
-                    self.compressed_pulse_width_s,
-                    self.radar.beamwidth_rad,
-                    self.radar.beamwidth_el_rad,
-                    model_grazing,
-                )
-                # The clutter patch lies at depression angle -grazing; the beam
-                # points at the target's elevation.
-                pattern_gain = ClutterModel.elevation_two_way_gain(
-                    geom["elevation_rad"] + geometric_grazing,
-                    self.radar.beamwidth_el_rad,
-                    self.radar.sidelobe_level_db,
-                )
-                surface_clutter_rcs_m2 = sigma0_linear * surface_cell_area_m2 * pattern_gain
-                if self.mti_enabled:
-                    improvement_db = ClutterModel.mti_improvement_factor_db(
-                        MTI_CANCELLER_ORDER,
-                        self.radar.prf_hz,
-                        self.radar.wavelength,
-                        self._clutter_velocity_spread_mps(terrain_type),
-                    )
-                    surface_clutter_rcs_m2 *= 10.0 ** (-improvement_db / 10.0)
-
-                if surface_clutter_rcs_m2 > 0.0:
-                    thermal_snr_db = snr_db
-                    inverse_clutter += surface_clutter_rcs_m2 / rcs
-                    snr_db = -10.0 * np.log10(inverse_noise + inverse_clutter)
-                    clutter_snr_loss_db = thermal_snr_db - snr_db
-
-            # Noise jamming (self-screening)
-            jammer_snr_loss_db = 0.0
-            jsr_db = None
-            active_ecm_type = self.effective_ecm_type(target)
-            if (
-                self.ecm_active
-                and target.jammer_active
-                and target.jammer_power_watts > 0.0
-                and "noise" in active_ecm_type
-                and not terrain_masked
-            ):
-                effective_jammer_bandwidth = target.jammer_bandwidth_hz
-                if self.frequency_agility_enabled:
-                    # The jammer must spread over the agile band (10% of the carrier).
-                    effective_jammer_bandwidth = max(
-                        effective_jammer_bandwidth,
-                        FREQUENCY_AGILITY_BANDWIDTH_FRACTION * self.radar.frequency_hz,
-                    )
-                jsr_db = self._ecm_simulator.calculate_jsr(
-                    radar_pos=self.radar.position,
-                    target_pos=target.position,
-                    jammer_pos=target.position,
-                    radar_power=self.radar.power_watts,
-                    radar_gain=10.0 ** (self.radar.antenna_gain_db / 10.0),
-                    jammer_power=target.jammer_power_watts,
-                    target_rcs=rcs,
-                    radar_bandwidth=self.radar.receiver_bandwidth_hz,
-                    jammer_bandwidth=effective_jammer_bandwidth,
-                    signal_path_loss_db=propagation_loss_db
-                    + self.radar.system_losses_db,
-                    jammer_path_loss_db=0.5
-                    * (propagation_loss_db + self.radar.system_losses_db),
-                )
-                pre_jamming_snr_db = snr_db
-                inverse_jamming = 10.0 ** (jsr_db / 10.0) / compression_gain
-                snr_db = -10.0 * np.log10(inverse_noise + inverse_clutter + inverse_jamming)
-                jammer_snr_loss_db = pre_jamming_snr_db - snr_db
-
-            # Rain volume clutter in the target's resolution cell
-            rain_clutter_loss_db = 0.0
-            if (
-                self.rain_rate_mm_hr > 0.0
-                and range_m > 100.0
-                and target_z < self.rain_height_m
-                and not terrain_masked
-            ):
-                eta = ClutterModel.rain_reflectivity_marshall_palmer(
-                    self.rain_rate_mm_hr, freq_ghz
-                )
-                rain_clutter_rcs = ClutterModel.volume_clutter_rcs(
-                    eta,
-                    range_m,
-                    self.radar.beamwidth_rad,
-                    self.compressed_pulse_width_s,
-                    elevation_beamwidth_rad=self.radar.beamwidth_el_rad,
-                )
-                if rain_clutter_rcs > 0.0:
-                    pre_volume_clutter_snr_db = snr_db
-                    inverse_clutter += rain_clutter_rcs / rcs
-                    snr_db = -10.0 * np.log10(
-                        inverse_noise + inverse_clutter + inverse_jamming
-                    )
-                    rain_clutter_loss_db = pre_volume_clutter_snr_db - snr_db
-
-            # Receiver hard limiter
-            receiver_input_power_dbm = None
-            receiver_headroom_db = None
-            receiver_clipping_loss_db = 0.0
-            receiver_overloaded = False
-            if signal_input_power_watts is not None:
-                # Before compression the clutter echo is spread over the full
-                # pulse, i.e. compression_gain times its compressed-cell power.
-                inverse_input = (
-                    1.0 / input_snr
-                    + inverse_jamming * compression_gain
-                    + inverse_clutter * compression_gain
-                )
-                limiter = apply_receiver_hard_limiter(
-                    signal_input_power_watts,
-                    signal_input_power_watts * inverse_input,
-                    self.receiver_full_scale_power_watts,
-                )
-                snr_db -= limiter.clipping_loss_db
-                receiver_input_power_dbm = limiter.input_power_dbm
-                receiver_headroom_db = limiter.headroom_db
-                receiver_clipping_loss_db = limiter.clipping_loss_db
-                receiver_overloaded = limiter.overloaded
-
-            # Detection: Swerling Pd averages over the RCS fluctuation
-            pd = self._calculate_pd(snr_db - self.cfar_loss_db, target.swerling_model)
-            is_detected = illuminated and bool(self.rng.random() < pd)
-
-            # MTI notch: returns below the threshold radial speed are cancelled
-            # together with the clutter (Richards 2005, Sec. 17.1).
-            if (
-                self.mti_enabled
-                and is_detected
-                and abs(geom["radial_velocity_mps"]) < self.mti_threshold_mps
-            ):
-                is_detected = False
-
-            if is_detected:
-                measured_range = range_m + self.rng.normal(0.0, self.range_noise_std)
-                if self.monopulse_enabled:
-                    # Sum/difference estimate relative to the current beam pointing;
-                    # the elevation beam is assumed centred on the target.
-                    monopulse = self._monopulse_estimator().measure_angle(
-                        self.radar.antenna_azimuth,
-                        geom["elevation_rad"],
-                        geom["azimuth_rad"],
-                        geom["elevation_rad"],
-                        snr_db=snr_db,
-                        rng=self.rng,
-                    )
-                    measured_az = monopulse.measured_azimuth_rad
-                    measured_el = monopulse.measured_elevation_rad
-                else:
-                    measured_az = wrap_to_pi(
-                        geom["azimuth_rad"] + self.rng.normal(0.0, self.angle_noise_std)
-                    )
-                    measured_el = geom["elevation_rad"] + self.rng.normal(
-                        0.0, self.angle_noise_std
-                    )
-                ground_offset = enu_from_polar(measured_range, measured_az, measured_el)
-                tracker_detections.append(
-                    (
-                        float(self.radar.position[0] + ground_offset[0]),
-                        float(self.radar.position[1] + ground_offset[1]),
-                    )
-                )
-            else:
-                measured_range = measured_az = measured_el = float("nan")
-
-            result = DetectionResult(
-                target_id=target.target_id,
-                time=self.current_time,
-                true_range_m=range_m,
-                true_azimuth_rad=geom["azimuth_rad"],
-                true_elevation_rad=geom["elevation_rad"],
-                true_velocity_mps=geom["radial_velocity_mps"],
-                true_rcs_m2=rcs,
-                measured_range_m=measured_range,
-                measured_azimuth_rad=measured_az,
-                measured_elevation_rad=measured_el,
-                snr_db=snr_db,
-                is_detected=is_detected,
-                pd=pd,
+            result = self.evaluate_look(
+                target.position,
+                target.velocity,
+                target.mean_rcs(self.radar.position),
+                target.swerling_model,
+                target.target_id,
+                jammers=jammers,
                 illuminated=illuminated,
-                terrain_masked=terrain_masked,
-                atmospheric_loss_db=atm_loss_db,
-                rain_attenuation_db=rain_loss_db,
-                surface_clutter_loss_db=clutter_snr_loss_db,
-                surface_sigma0_db=surface_sigma0_db,
-                surface_cell_area_m2=surface_cell_area_m2,
-                surface_clutter_rcs_m2=surface_clutter_rcs_m2,
-                surface_clutter_model=surface_clutter_model,
-                rain_clutter_loss_db=rain_clutter_loss_db,
-                pulse_compression_gain_db=10.0 * np.log10(compression_gain),
-                jammer_jsr_db=jsr_db,
-                jammer_loss_db=jammer_snr_loss_db,
-                receiver_input_power_dbm=receiver_input_power_dbm,
-                receiver_headroom_db=receiver_headroom_db,
-                receiver_clipping_loss_db=receiver_clipping_loss_db,
-                receiver_overloaded=receiver_overloaded,
             )
-
             if illuminated:
                 self._look_events(target, result)
                 self.pending_looks[target.target_id] = result
-                if is_detected:
+                self.log.add_result(result)
+                if result.is_detected:
                     self.pending_plots.append(result)
+                    tracker_plots.append(result)
             results.append(result)
             self._last_looks[target.target_id] = result
-            if illuminated:
-                self.log.add_result(result)
 
-            self.state.detections[target.target_id] = is_detected
-            self.state.snr_values[target.target_id] = snr_db
-            self.state.terrain_masked[target.target_id] = terrain_masked
+            self.state.detections[target.target_id] = result.is_detected
+            self.state.snr_values[target.target_id] = result.snr_db
+            self.state.terrain_masked[target.target_id] = result.terrain_masked
 
         # 3. ECM false targets: each jammer refreshes its own once per second,
         #    whether or not the beam is on it.
@@ -1542,14 +1962,38 @@ class SimulationEngine:
         while len(self.false_targets) > self.MAX_FALSE_TARGETS:
             self.false_targets.pop(0)
 
-        # 4. Update and clean up false targets
+        # 4. Move the false targets, drop the expired ones and look at those the
+        #    beam reaches: to the receiver they are echoes like any other.
         active_false_targets = []
         for ft in self.false_targets:
-            if not ft.is_expired(self.current_time):
-                if ft.creation_time < self.current_time:
-                    ft.position = ft.position + ft.velocity * dt
-                active_false_targets.append(ft)
+            if ft.is_expired(self.current_time):
+                continue
+            if ft.creation_time < self.current_time:
+                ft.position = ft.position + ft.velocity * dt
+            active_false_targets.append(ft)
+            if self.scan_gated_detection:
+                azimuth = self.radar.calculate_target_geometry(ft.position, ft.velocity)["azimuth_rad"]
+                if not self._beam_swept(azimuth):
+                    continue
+            if self.current_time - ft.last_look_time < self.dwell_time_s - 1e-9:
+                continue
+            ft.last_look_time = self.current_time
+            look = self.evaluate_look(
+                ft.position,
+                ft.velocity,
+                ft.rcs_m2,
+                SwerlingModel.SWERLING_2 if ft.ecm_type == "chaff" else SwerlingModel.SWERLING_1,
+                ft.false_id,
+                jammers=jammers,
+            )
+            if look.is_detected:
+                self.pending_plots.append(look)
+                tracker_plots.append(look)
         self.false_targets = active_false_targets
+
+        for look in self._false_alarm_looks(dt):
+            self.pending_plots.append(look)
+            tracker_plots.append(look)
 
         # 5. Track-while-scan: only tracks inside the swept sector can be updated
         #    or charged a miss this step.
@@ -1570,7 +2014,7 @@ class SimulationEngine:
             # intervals, so only the shorter half-cycle is guarded.
             revisit_guard_s = 0.25 * revisit_s
             self.tracks = self.track_manager.update(
-                tracker_detections,
+                [self._plot_position(plot) for plot in tracker_plots],
                 dt,
                 in_coverage=coverage,
                 revisit_guard_s=revisit_guard_s,
@@ -1620,6 +2064,8 @@ class SimulationEngine:
             self.state.add_target(target)
         self.log = SimulationLog()
         self.rng = np.random.default_rng(self.seed)
+        self._alarm_rng = self._spawn_alarm_rng(self.seed)
+        self._ambiguous_targets = set()
         self.false_targets = []
         self._next_false_id = 1000
         for jammer in self._drfm_jammers.values():
@@ -1654,27 +2100,23 @@ class SimulationEngine:
         snr_db: float,
         swerling_model: SwerlingModel,
         pfa: Optional[float] = None,
+        n_pulses: Optional[int] = None,
     ) -> float:
         """
-        Calculate probability of detection for given SNR.
+        Probability of detection for a per-pulse SNR.
 
-        Uses a square-law detector threshold derived from Pfa. Conditional
-        integrated target power follows a non-central chi-square distribution;
-        Swerling fluctuations are averaged over their RCS distributions.
-
-        Args:
-            snr_db: Signal-to-noise ratio [dB]
-            swerling_model: Target fluctuation model
-            pfa: Probability of false alarm
-
-        Returns:
-            Probability of detection (0-1)
+        Square-law detector with the threshold set by Pfa. The pulses of the
+        dwell are summed ahead of the threshold ("noncoherent") or thresholded
+        one by one and counted, M of N ("binary"); the Swerling fluctuation is
+        averaged over its RCS distribution either way.
         """
+        pfa = self.probability_false_alarm if pfa is None else pfa
+        n = self.effective_pulses if n_pulses is None else n_pulses
+        if self.integration_mode == "binary" and n > 1:
+            m = optimum_binary_m(n) if self.binary_m is None else int(np.clip(self.binary_m, 1, n))
+            return binary_integration_pd(snr_db, pfa, swerling_model.value, n, m)
         return calculate_pd_swerling(
-            snr_db,
-            pfa=self.probability_false_alarm if pfa is None else pfa,
-            swerling_case=swerling_model.value,
-            n_pulses=self.pulses_integrated,
+            snr_db, pfa=pfa, swerling_case=swerling_model.value, n_pulses=n
         )
 
     @property
@@ -1816,6 +2258,7 @@ def validate_detection_logic(
         targets=[close_target, far_target],
         dt=0.1,
         detection_threshold_db=13.0,
+        earth_curvature=False,  # antenna and targets on the z = 0 plane
     )
 
     # Single step

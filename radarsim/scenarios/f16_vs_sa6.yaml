@@ -18,8 +18,8 @@ radar:
   type: "pulse_doppler"
   frequency_hz: 3.0e9
   power_watts: 500000
-  prf_hz: 2000
-  pulse_width_s: 2.0e-6
+  prf_hz: 1500             # unambiguous to 100 km, beyond the ingress start
+  pulse_width_s: 6.5e-6    # 13:1 compression in a 2 MHz receiver
   antenna:
     gain_db: 42
     beamwidth_az_deg: 1.2
@@ -27,7 +27,7 @@ radar:
     sidelobe_db: -25
   receiver:
     noise_figure_db: 3.0
-    bandwidth_hz: 100.0e6
+    bandwidth_hz: 2.0e6
   position: {x_m: 0, y_m: 0, z_m: 10}
 
 targets:
@@ -76,6 +76,7 @@ simulation:
   enable_atmospheric_loss: true
   enable_clutter: true
   pfa: 1.0e-6
+  pulses_integrated: 16    # of the 50 the beam puts on a target at 6 rpm
   cfar:
     type: "CA"
     guard_cells: 2
