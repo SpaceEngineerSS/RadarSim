@@ -31,10 +31,10 @@ from .radar_equation import (
     calculate_snr,
 )
 from .rcs import (
+    AspectProfile,
     SwerlingModel,
     SwerlingRCS,
-    TargetType,
-    calculate_aspect_dependent_rcs,
+    sphere_rcs_m2,
 )
 
 __all__ = [
@@ -55,8 +55,8 @@ __all__ = [
     # RCS
     "SwerlingModel",
     "SwerlingRCS",
-    "TargetType",
-    "calculate_aspect_dependent_rcs",
+    "AspectProfile",
+    "sphere_rcs_m2",
     # ECM
     "ECMSimulator",
     "DRFMJammer",

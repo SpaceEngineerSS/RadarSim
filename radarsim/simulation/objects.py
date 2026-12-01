@@ -17,7 +17,7 @@ Features:
 # Import physics modules
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import numba
 import numpy as np
@@ -28,9 +28,12 @@ from radarsim.physics.geometry import (
     wrap_to_pi,
 )
 from radarsim.physics.rcs import (
+    AspectProfile,
     SwerlingModel,
     SwerlingRCS,
     calculate_aspect_angle,
+    interpolate_rcs_table,
+    sphere_rcs_m2,
 )
 
 AFFILIATIONS = ("friend", "hostile", "neutral", "unknown")
@@ -241,6 +244,9 @@ class Target:
         rcs_bloom_time_s: float = 0.0,
         rcs_decay_time_s: float = 0.0,
         affiliation: str = "unknown",
+        rcs_aspect: Optional[AspectProfile] = None,
+        rcs_table: Optional[Sequence[Tuple[float, float]]] = None,
+        sphere_radius_m: Optional[float] = None,
     ):
         """
         Initialize target.
@@ -260,6 +266,13 @@ class Target:
             ecm_type: Jammer or deception technique identifier
             turn_rate_rad_s: Heading rate for COORDINATED_TURN, positive clockwise
             name: Display name (defaults to "<type> <id>")
+            rcs_aspect: Mean RCS against aspect relative to nose-on; with it
+                ``rcs_m2`` is the nose-on value, without it the RCS is the same
+                from every side
+            rcs_table: (frequency [Hz], RCS [m^2]) pairs that replace ``rcs_m2``
+                with a frequency-dependent value
+            sphere_radius_m: Treat the target as a conducting sphere of this
+                radius (Mie series); replaces ``rcs_m2``
             active_from_s: Simulation time the object appears (deployment) [s]
             rcs_bloom_time_s: RCS rise time constant after deployment (chaff) [s]
             rcs_decay_time_s: RCS decay time constant after deployment (chaff) [s]
@@ -279,6 +292,17 @@ class Target:
             raise ValueError(f"affiliation must be one of {AFFILIATIONS}")
         self.affiliation = affiliation
         self.rcs_mean = rcs_m2
+        if rcs_table is not None:
+            rcs_table = tuple(sorted((float(f), float(v)) for f, v in rcs_table))
+            if len(rcs_table) < 2 or any(f <= 0.0 or v <= 0.0 for f, v in rcs_table):
+                raise ValueError("rcs_table needs at least two positive (frequency, RCS) pairs")
+        if sphere_radius_m is not None and sphere_radius_m <= 0.0:
+            raise ValueError("sphere_radius_m must be positive")
+        if rcs_table is not None and sphere_radius_m is not None:
+            raise ValueError("give either rcs_table or sphere_radius_m, not both")
+        self.rcs_aspect = rcs_aspect
+        self.rcs_table = rcs_table
+        self.sphere_radius_m = sphere_radius_m
         self.swerling_model = swerling_model
         self.motion_model = motion_model
 
@@ -387,30 +411,40 @@ class Target:
             factor *= np.exp(-self.age_s / self.rcs_decay_time_s)
         return float(factor)
 
-    def mean_rcs(self, radar_position: np.ndarray = None) -> float:
+    def mean_rcs(
+        self, radar_position: np.ndarray = None, frequency_hz: Optional[float] = None
+    ) -> float:
         """
-        Aspect-dependent mean RCS seen from ``radar_position`` [m²].
+        Mean RCS seen from ``radar_position`` at ``frequency_hz`` [m²].
 
-        The Swerling fluctuation is *not* applied here: the detection model integrates
-        over the fluctuation statistics, so sampling it as well would count it twice.
+        The base value is ``rcs_m2``, or the frequency table or the sphere when
+        the target has one and a frequency is given. The aspect profile, if any,
+        scales it by the horizontal aspect angle of a moving target. The
+        Swerling fluctuation is *not* applied here: the detection model averages
+        over it, and sampling it as well would count it twice.
         """
-        mean_rcs = self.rcs_mean * self.rcs_time_factor()
-        if radar_position is not None and self.speed > 1e-3:
-            aspect_angle = calculate_aspect_angle(
-                self.state.position, self.state.heading, radar_position
+        mean_rcs = self.rcs_mean
+        if frequency_hz is not None:
+            if self.rcs_table is not None:
+                mean_rcs = interpolate_rcs_table(frequency_hz, self.rcs_table)
+            elif self.sphere_radius_m is not None:
+                mean_rcs = sphere_rcs_m2(self.sphere_radius_m, 299792458.0 / frequency_hz)
+        mean_rcs *= self.rcs_time_factor()
+        if self.rcs_aspect is not None and radar_position is not None and self.speed > 1e-3:
+            mean_rcs *= self.rcs_aspect.factor(
+                calculate_aspect_angle(self.state.position, self.state.heading, radar_position)
             )
-            # Broadside-dominant aspect weighting (nose/tail at half the beam RCS).
-            mean_rcs *= 0.5 + 0.5 * abs(np.sin(aspect_angle))
         return mean_rcs
 
     def get_rcs(
         self,
         radar_position: np.ndarray = None,
         rng: Optional[np.random.Generator] = None,
+        frequency_hz: Optional[float] = None,
     ) -> float:
         """One Swerling-fluctuated RCS realization [m²] (for signal-level simulation)."""
         return SwerlingRCS.generate_rcs(
-            self.mean_rcs(radar_position), self.swerling_model, rng=rng
+            self.mean_rcs(radar_position, frequency_hz), self.swerling_model, rng=rng
         )
 
     @property
@@ -451,6 +485,13 @@ class Target:
             "velocity": self.state.velocity.tolist(),
             "acceleration": self.state.acceleration.tolist(),
             "rcs_mean": self.rcs_mean,
+            "rcs_aspect": (
+                None
+                if self.rcs_aspect is None
+                else [list(self.rcs_aspect.aspect_deg), list(self.rcs_aspect.relative_db)]
+            ),
+            "rcs_table": None if self.rcs_table is None else [list(row) for row in self.rcs_table],
+            "sphere_radius_m": self.sphere_radius_m,
             "swerling_model": self.swerling_model.name,
             "motion_model": self.motion_model.value,
             "turn_rate_rad_s": self.turn_rate_rad_s,

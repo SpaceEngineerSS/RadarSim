@@ -14,6 +14,8 @@ from typing import Any, Dict, List, Optional
 import numpy as np
 import yaml
 
+from radarsim.physics.rcs import ASPECT_PRESETS
+
 logger = logging.getLogger(__name__)
 
 
@@ -169,6 +171,20 @@ def _target(target, state) -> Dict[str, Any]:
         "initial_position": _xyz(state.position),
         "velocity": _velocity(state.velocity),
     }
+    if target.rcs_aspect is not None:
+        preset = next(
+            (name for name, profile in ASPECT_PRESETS.items() if profile == target.rcs_aspect), None
+        )
+        data["rcs_aspect"] = preset or [
+            {"aspect_deg": float(a), "relative_db": float(d)}
+            for a, d in zip(target.rcs_aspect.aspect_deg, target.rcs_aspect.relative_db)
+        ]
+    if target.rcs_table is not None:
+        data["rcs_table"] = [
+            {"frequency_hz": float(f), "rcs_m2": float(v)} for f, v in target.rcs_table
+        ]
+    if target.sphere_radius_m is not None:
+        data["sphere_radius_m"] = float(target.sphere_radius_m)
     if np.any(state.acceleration != 0.0):
         data["acceleration"] = _xyz(state.acceleration, ("ax_mps2", "ay_mps2", "az_mps2"))
     if target.turn_rate_rad_s != 0.0:

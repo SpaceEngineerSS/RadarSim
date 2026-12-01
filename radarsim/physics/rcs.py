@@ -1,8 +1,8 @@
 """
 Radar Cross Section (RCS) and Swerling Fluctuation Models
 
-Implements RCS calculations with aspect angle dependency and Swerling
-statistical fluctuation models for realistic target simulation.
+Swerling fluctuation statistics, aspect profiles, frequency tables and the
+conducting sphere.
 
 References:
     - Swerling, P., "Probability of Detection for Fluctuating Targets",
@@ -11,14 +11,14 @@ References:
     - IEEE Std 686-2008, "IEEE Standard Radar Definitions"
 """
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from enum import Enum
-from typing import Dict, Optional, Union
+from typing import Dict, Optional, Sequence, Tuple
 
-import numba
 import numpy as np
+from scipy.special import spherical_jn, spherical_yn
 
-from radarsim.physics.geometry import azimuth_from_enu, heading_from_velocity
+from radarsim.physics.geometry import azimuth_from_enu
 
 
 class SwerlingModel(Enum):
@@ -39,118 +39,6 @@ class SwerlingModel(Enum):
     SWERLING_2 = 2  # Fast fluctuation, Rayleigh
     SWERLING_3 = 3  # Slow fluctuation, Chi-squared
     SWERLING_4 = 4  # Fast fluctuation, Chi-squared
-
-
-class TargetType(Enum):
-    """
-    Target classification types with typical RCS values
-
-    Values based on open literature (DTIC, NATO publications)
-    """
-
-    AIRCRAFT = "aircraft"
-    FIGHTER = "fighter"
-    BOMBER = "bomber"
-    GROUND_VEHICLE = "ground_vehicle"
-    TANK = "tank"
-    MISSILE = "missile"
-    CRUISE_MISSILE = "cruise_missile"
-    BALLISTIC_MISSILE = "ballistic_missile"
-    SHIP = "ship"
-    SMALL_BOAT = "small_boat"
-    DRONE = "drone"
-    HELICOPTER = "helicopter"
-    BIRD = "bird"
-    CHAFF = "chaff"
-    DECOY = "decoy"
-
-
-# Median RCS values [m²] - from open literature
-RCS_DATABASE: Dict[str, float] = {
-    "aircraft": 10.0,
-    "fighter": 3.0,  # Modern 4th gen (F-16, Su-27)
-    "bomber": 25.0,  # Large bomber (B-52)
-    "ground_vehicle": 50.0,
-    "tank": 15.0,
-    "missile": 0.1,  # Tactical missile
-    "cruise_missile": 0.5,
-    "ballistic_missile": 1.0,
-    "ship": 1000.0,  # Destroyer-class
-    "small_boat": 10.0,
-    "drone": 0.01,  # Small UAV
-    "helicopter": 5.0,
-    "bird": 0.001,
-    "chaff": 0.01,  # Per chaff cloud
-    "decoy": 5.0,  # Active decoy
-}
-
-
-@dataclass
-class TargetKinematics:
-    """
-    Target kinematic state with attitude (6-DOF compatible)
-
-    Coordinate system: East-North-Up (ENU), see ``radarsim.physics.geometry``
-
-    Attributes:
-        position: [x, y, z] position [m]
-        velocity: [vx, vy, vz] velocity [m/s]
-        acceleration: [ax, ay, az] acceleration [m/s²]
-        roll: Roll angle [rad], positive right wing down
-        pitch: Pitch angle [rad], positive nose up
-        yaw: Heading [rad], clockwise from North
-    """
-
-    position: np.ndarray
-    velocity: np.ndarray
-    acceleration: np.ndarray = field(default_factory=lambda: np.zeros(3))
-    roll: float = 0.0
-    pitch: float = 0.0
-    yaw: float = 0.0
-
-    def __post_init__(self) -> None:
-        """Ensure arrays are 3D numpy arrays."""
-        self.position = np.asarray(self.position, dtype=np.float64)
-        self.velocity = np.asarray(self.velocity, dtype=np.float64)
-        self.acceleration = np.asarray(self.acceleration, dtype=np.float64)
-
-        # Pad to 3D if 2D
-        if len(self.position) == 2:
-            self.position = np.array([self.position[0], self.position[1], 0.0])
-        if len(self.velocity) == 2:
-            self.velocity = np.array([self.velocity[0], self.velocity[1], 0.0])
-        if len(self.acceleration) == 2:
-            self.acceleration = np.array(
-                [self.acceleration[0], self.acceleration[1], 0.0]
-            )
-
-    def update_attitude_from_velocity(self) -> None:
-        """
-        Update attitude angles based on velocity vector (coordinated flight assumption).
-
-        This implements a simple kinematic attitude update where:
-        - Yaw aligns with horizontal velocity direction
-        - Pitch aligns with velocity elevation
-        - Roll is derived from turn rate (coordinated turn)
-        """
-        vel_horizontal = np.sqrt(self.velocity[0] ** 2 + self.velocity[1] ** 2)
-
-        if vel_horizontal > 1e-3:
-            # Yaw from horizontal velocity
-            self.yaw = heading_from_velocity(self.velocity)
-
-            # Pitch from velocity vector (z is up)
-            self.pitch = np.arctan2(self.velocity[2], vel_horizontal)
-
-        # Roll from lateral acceleration (coordinated turn)
-        if vel_horizontal > 10.0:  # Only if moving significantly
-            # Component of acceleration towards the right of the heading
-            lateral_accel = self.acceleration[0] * np.cos(self.yaw) - self.acceleration[
-                1
-            ] * np.sin(self.yaw)
-            # φ = arctan(a_lateral / g)
-            self.roll = np.arctan2(lateral_accel, 9.81)
-            self.roll = np.clip(self.roll, -np.pi / 3, np.pi / 3)  # Limit to ±60°
 
 
 class SwerlingRCS:
@@ -288,46 +176,6 @@ class SwerlingRCS:
         return fluctuation_loss.get(model, 0.0)
 
 
-@numba.jit(nopython=True, cache=True)
-def _aspect_angle_factor_jit(
-    aspect_angle_rad: float,
-    nose_factor: float = 0.3,
-    beam_factor: float = 1.0,
-    tail_factor: float = 0.5,
-) -> float:
-    """
-    JIT-compiled aspect angle RCS factor.
-
-    Simplified model: RCS varies with aspect angle based on typical
-    aircraft shape (lower RCS from nose, higher from beam).
-
-    Args:
-        aspect_angle_rad: Aspect angle from nose (0 = head-on) [rad]
-        nose_factor: RCS factor at head-on aspect
-        beam_factor: RCS factor at broadside (90°)
-        tail_factor: RCS factor at tail-on (180°)
-
-    Returns:
-        RCS multiplication factor
-    """
-    # Normalize angle to [0, π]
-    angle = abs(aspect_angle_rad) % (2 * np.pi)
-    if angle > np.pi:
-        angle = 2 * np.pi - angle
-
-    # Interpolate based on aspect regions
-    if angle < np.pi / 4:  # 0-45° (nose region)
-        t = angle / (np.pi / 4)
-        factor = nose_factor + t * (beam_factor - nose_factor)
-    elif angle < 3 * np.pi / 4:  # 45-135° (beam region)
-        factor = beam_factor
-    else:  # 135-180° (tail region)
-        t = (angle - 3 * np.pi / 4) / (np.pi / 4)
-        factor = beam_factor + t * (tail_factor - beam_factor)
-
-    return max(0.01, factor)
-
-
 def calculate_aspect_angle(
     target_position: np.ndarray, target_heading: float, radar_position: np.ndarray
 ) -> float:
@@ -363,60 +211,83 @@ def calculate_aspect_angle(
     return aspect
 
 
-def calculate_aspect_dependent_rcs(
-    target_type: Union[str, TargetType],
-    aspect_angle: float,
-    swerling_model: SwerlingModel = SwerlingModel.SWERLING_1,
-    frequency_ghz: float = 10.0,
+@dataclass(frozen=True)
+class AspectProfile:
+    """
+    Mean RCS against aspect angle, in dB relative to the nose-on value.
+
+    ``aspect_deg`` runs from 0 (nose-on) to 180 (tail-on) and the pattern is
+    taken as symmetric about the fuselage axis; values in between are
+    interpolated linearly in dB.
+    """
+
+    aspect_deg: Tuple[float, ...]
+    relative_db: Tuple[float, ...]
+
+    def __post_init__(self) -> None:
+        angles = np.asarray(self.aspect_deg, dtype=float)
+        if len(angles) < 2 or len(angles) != len(self.relative_db):
+            raise ValueError("an aspect profile needs matching lists of at least two points")
+        if np.any(np.diff(angles) <= 0.0) or angles[0] < 0.0 or angles[-1] > 180.0:
+            raise ValueError("aspect angles must increase within 0 to 180 degrees")
+
+    def factor(self, aspect_rad: float) -> float:
+        """Linear factor on the nose-on RCS at ``aspect_rad`` (0 = nose-on)."""
+        aspect = abs(float(np.degrees(aspect_rad))) % 360.0
+        if aspect > 180.0:
+            aspect = 360.0 - aspect
+        return float(10.0 ** (np.interp(aspect, self.aspect_deg, self.relative_db) / 10.0))
+
+
+# Broad features of measured aircraft patterns: a broadside flash some 10 dB
+# above the nose-on level and a tail aspect a few dB above it (Skolnik 2001,
+# Sec. 2.7; Knott, Shaeffer & Tuley, "Radar Cross Section", 2nd Ed., 2004).
+# Not the pattern of any particular aircraft.
+ASPECT_PRESETS: Dict[str, AspectProfile] = {
+    "aircraft": AspectProfile((0.0, 60.0, 90.0, 120.0, 180.0), (0.0, 2.0, 12.0, 2.0, 3.0)),
+}
+
+
+def sphere_rcs_m2(radius_m: float, wavelength_m: float, terms: Optional[int] = None) -> float:
+    """
+    Monostatic RCS of a perfectly conducting sphere from the Mie series [m^2].
+
+        sigma = (lambda^2 / pi) | sum_n (-1)^n (n + 1/2) (b_n - a_n) |^2
+
+    with a_n = j_n(x) / h_n(x), b_n = [x j_n(x)]' / [x h_n(x)]', x = 2 pi a / lambda
+    and h_n the spherical Hankel function of the second kind (Knott, Shaeffer &
+    Tuley 2004, on the sphere; Ruck et al., "Radar Cross Section Handbook", 1970).
+    Limits: 9 pi a^2 x^4 for x << 1 (Rayleigh), pi a^2 for x >> 1 (optical).
+    """
+    if radius_m <= 0.0 or wavelength_m <= 0.0:
+        raise ValueError("radius and wavelength must be positive")
+    x = 2.0 * np.pi * radius_m / wavelength_m
+    if x < 0.05:
+        # The series loses its digits to cancellation here; the Rayleigh term
+        # is exact to better than 0.5 %.
+        return float(9.0 * np.pi * radius_m**2 * x**4)
+    count = terms if terms is not None else int(np.ceil(x + 4.05 * x ** (1.0 / 3.0) + 2.0))
+    n = np.arange(1, count + 1)
+    jn = spherical_jn(n, x)
+    hn = jn - 1j * spherical_yn(n, x)
+    d_jn = x * spherical_jn(n, x, derivative=True) + jn
+    d_hn = d_jn - 1j * (x * spherical_yn(n, x, derivative=True) + spherical_yn(n, x))
+    total = np.sum((-1.0) ** n * (n + 0.5) * (d_jn / d_hn - jn / hn))
+    return float(wavelength_m**2 / np.pi * abs(total) ** 2)
+
+
+def interpolate_rcs_table(
+    frequency_hz: float, table: Sequence[Tuple[float, float]]
 ) -> float:
     """
-    Calculate RCS with aspect angle dependency.
+    RCS at ``frequency_hz`` from (frequency [Hz], RCS [m^2]) pairs.
 
-    Args:
-        target_type: Target classification
-        aspect_angle: Aspect angle [rad] (0 = nose-on)
-        swerling_model: Swerling fluctuation model
-        frequency_ghz: Radar frequency [GHz] (for resonance effects)
-
-    Returns:
-        RCS value [m²]
-
-    Reference: Skolnik, "Radar Handbook", 3rd Ed., Chapter 14
+    Interpolated linearly in log-log (a power law between neighbours) and held
+    at the end values outside the table.
     """
-    # Get base RCS from database
-    if isinstance(target_type, TargetType):
-        type_str = target_type.value
-    else:
-        type_str = target_type
-
-    base_rcs = RCS_DATABASE.get(type_str, 1.0)
-
-    # Apply aspect angle factor
-    aspect_factor = _aspect_angle_factor_jit(aspect_angle)
-    mean_rcs = base_rcs * aspect_factor
-
-    # Apply Swerling fluctuation
-    rcs = SwerlingRCS.generate_rcs(mean_rcs, swerling_model)
-
-    return max(0.001, rcs)  # Minimum 0.001 m²
-
-
-def get_target_type_rcs(target_type: Union[str, TargetType]) -> float:
-    """
-    Get median RCS for a target type.
-
-    Args:
-        target_type: Target classification
-
-    Returns:
-        Median RCS [m²]
-    """
-    if isinstance(target_type, TargetType):
-        type_str = target_type.value
-    else:
-        type_str = target_type
-
-    return RCS_DATABASE.get(type_str, 1.0)
+    frequencies = np.log10([f for f, _ in table])
+    values = np.log10([v for _, v in table])
+    return float(10.0 ** np.interp(np.log10(frequency_hz), frequencies, values))
 
 
 # =============================================================================

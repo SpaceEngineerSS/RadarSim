@@ -33,6 +33,7 @@ import yaml
 
 from radarsim.io.scenario_schema import validate
 from radarsim.physics.radar_equation import noise_power_watts
+from radarsim.physics.rcs import ASPECT_PRESETS, AspectProfile
 
 # Jammer ERP used when a scenario enables ECM without specifying power; matches the
 # Target default so loader-built and directly-built targets behave the same.
@@ -118,6 +119,21 @@ def _propagate(target: "TargetConfig", time_s: float):
     return _update_kinematics_cv(position, velocity, time_s)
 
 
+def _aspect_profile(value: Any, target_name: str) -> Optional[AspectProfile]:
+    """``rcs_aspect``: a preset name or a list of {aspect_deg, relative_db} points."""
+    if value is None:
+        return None
+    if isinstance(value, str):
+        if value.lower() not in ASPECT_PRESETS:
+            raise ValueError(
+                f"Target '{target_name}': unknown rcs_aspect '{value}' "
+                f"(use one of {sorted(ASPECT_PRESETS)} or a list of points)"
+            )
+        return ASPECT_PRESETS[value.lower()]
+    points = sorted((float(p["aspect_deg"]), float(p["relative_db"])) for p in value)
+    return AspectProfile(tuple(a for a, _ in points), tuple(d for _, d in points))
+
+
 @dataclass
 class RadarConfig:
     """Radar configuration from scenario file."""
@@ -194,6 +210,9 @@ class TargetConfig:
     deploy_time_s: float = 0.0
     rcs_bloom_time_s: float = 0.0
     rcs_decay_time_s: float = 0.0
+    rcs_aspect: Optional[AspectProfile] = None
+    rcs_table: Optional[Tuple[Tuple[float, float], ...]] = None
+    sphere_radius_m: Optional[float] = None
     has_ecm: bool = False
     ecm_type: str = "noise_barrage"
     ecm_power_watts: float = DEFAULT_JAMMER_ERP_WATTS
@@ -543,6 +562,18 @@ class ScenarioLoader:
                     target_type=t.get("type", "aircraft"),
                     affiliation=str(t.get("affiliation", "unknown")).lower(),
                     rcs_m2=float(t.get("rcs_m2", 1.0)),
+                    rcs_aspect=_aspect_profile(t.get("rcs_aspect"), name),
+                    rcs_table=(
+                        tuple(
+                            (float(row["frequency_hz"]), float(row["rcs_m2"]))
+                            for row in t["rcs_table"]
+                        )
+                        if t.get("rcs_table")
+                        else None
+                    ),
+                    sphere_radius_m=(
+                        float(t["sphere_radius_m"]) if t.get("sphere_radius_m") is not None else None
+                    ),
                     swerling_model=int(t.get("swerling_model", 1)),
                     position=_position(t.get("initial_position")),
                     velocity=_velocity(t.get("velocity")),
@@ -818,6 +849,9 @@ class ScenarioLoader:
                     velocity=tc.velocity,
                     acceleration=tc.acceleration,
                     rcs_m2=tc.rcs_m2,
+                    rcs_aspect=tc.rcs_aspect,
+                    rcs_table=tc.rcs_table,
+                    sphere_radius_m=tc.sphere_radius_m,
                     target_type=tc.target_type,
                     affiliation=tc.affiliation,
                     swerling_model=SwerlingModel(tc.swerling_model),

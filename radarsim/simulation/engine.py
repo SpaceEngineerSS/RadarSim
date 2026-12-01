@@ -1927,7 +1927,7 @@ class SimulationEngine:
             result = self.evaluate_look(
                 target.position,
                 target.velocity,
-                target.mean_rcs(self.radar.position),
+                target.mean_rcs(self.radar.position, self.radar.frequency_hz),
                 target.swerling_model,
                 target.target_id,
                 jammers=jammers,

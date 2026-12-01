@@ -74,6 +74,9 @@ SCHEMA: Dict[str, Any] = {
             "type": None,
             "affiliation": None,
             "rcs_m2": None,
+            "rcs_aspect": None,  # preset name or [{aspect_deg, relative_db}]
+            "rcs_table": [{"frequency_hz": None, "rcs_m2": None}],
+            "sphere_radius_m": None,
             "swerling_model": None,
             "initial_position": _POSITION,
             "velocity": _VELOCITY,

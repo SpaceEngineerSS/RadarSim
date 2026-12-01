@@ -3,9 +3,10 @@
 #
 # Purpose: Detection limit of a UHF early-warning radar against a very low RCS
 #          bomber flying in from the West.
-# Note: RadarSim's RCS is frequency independent. Stealth shaping is less
-#       effective at UHF (resonance region), so to compare bands enter the RCS
-#       that applies at the radar's frequency.
+# Note: Shaping works where the airframe is many wavelengths long. Towards VHF
+#       its features enter the resonance region and the RCS rises; the table
+#       below carries that trend. Its values are illustrative: none are public.
+#       Retune the radar from the settings panel to compare bands.
 # Reference: Knott, Shaeffer & Tuley, "Radar Cross Section", 2nd Ed.
 
 scenario:
@@ -41,7 +42,12 @@ targets:
   - name: "B-21_Raider"
     affiliation: "hostile"
     type: "bomber"
-    rcs_m2: 0.01        # Very low RCS (treat as the value at the radar frequency)
+    rcs_m2: 0.01        # Value at the radar's 450 MHz; the table covers other bands
+    rcs_table:
+      - {frequency_hz: 0.15e9, rcs_m2: 0.1}
+      - {frequency_hz: 0.45e9, rcs_m2: 0.01}
+      - {frequency_hz: 3.0e9, rcs_m2: 0.001}
+      - {frequency_hz: 10.0e9, rcs_m2: 0.0003}
     swerling_model: 1   # Slow fluctuation (large aircraft)
     initial_position:
       x_m: -250000      # 250 km out
