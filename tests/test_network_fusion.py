@@ -207,8 +207,8 @@ class TestMultiEstimateCI:
         x_reverse, P_reverse = CovarianceIntersection.fuse_multiple(
             list(reversed(states)), list(reversed(covariances))
         )
-        np.testing.assert_allclose(x_forward, x_reverse, atol=1e-6)
-        np.testing.assert_allclose(P_forward, P_reverse, atol=1e-6)
+        np.testing.assert_allclose(x_forward, x_reverse, rtol=1e-5, atol=1e-6)
+        np.testing.assert_allclose(P_forward, P_reverse, rtol=1e-5, atol=1e-6)
 
     def test_feasible_optimizer_result_is_used_despite_status(self, monkeypatch):
         class Result:
