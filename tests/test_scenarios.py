@@ -60,6 +60,7 @@ def _engine_signature(engine):
             "probability_false_alarm", "pulses_integrated", "enable_atmospheric",
             "clutter_enabled", "mti_enabled", "mti_order", "multipath_enabled",
             "multipath_rms_height_m", "false_alarms_enabled", "integration_mode", "binary_m", "earth_curvature",
+            "clutter_alarms_enabled", "clutter_weibull_shape", "clutter_k_shape",
             "monopulse_enabled", "frequency_agility_enabled", "dt",
             "receiver_full_scale_dbm", "ecm_active", "scan_gated_detection",
         )

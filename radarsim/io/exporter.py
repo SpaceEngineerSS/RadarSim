@@ -235,6 +235,10 @@ def _environment(engine) -> Dict[str, Any]:
     clutter: Dict[str, Any] = {}
     if engine.clutter_velocity_spread_mps is not None:
         clutter["velocity_spread_mps"] = float(engine.clutter_velocity_spread_mps)
+    if engine.clutter_weibull_shape != 2.0:
+        clutter["weibull_shape"] = float(engine.clutter_weibull_shape)
+    if engine.clutter_k_shape is not None:
+        clutter["k_shape"] = float(engine.clutter_k_shape)
     if engine.clutter_sectors:
         clutter["sectors"] = [
             {
@@ -277,6 +281,7 @@ def _simulation(engine) -> Dict[str, Any]:
         "scan_gated_detection": bool(engine.scan_gated_detection),
         "mti": {"enabled": bool(engine.mti_enabled), "order": int(engine.mti_order)},
         "false_alarms": bool(engine.false_alarms_enabled),
+        "clutter_alarms": bool(engine.clutter_alarms_enabled),
         "monopulse": {"enabled": bool(engine.monopulse_enabled)},
         "eccm": {"frequency_agility": bool(engine.frequency_agility_enabled)},
     }

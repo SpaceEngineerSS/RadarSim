@@ -14,8 +14,9 @@ References:
     - Skolnik, "Radar Handbook", 3rd Ed., Chapter 5
 """
 
+import functools
 from enum import Enum
-from typing import Dict, Optional
+from typing import Dict, Optional, Tuple
 
 import numpy as np
 
@@ -54,6 +55,56 @@ LAND_GAMMA_PRIORS_DB: Dict[str, float] = {
     "mountains": -8.0,
     "mountain": -8.0,
 }
+
+
+
+def _tail_grid(distribution, points: int) -> Tuple[np.ndarray, np.ndarray]:
+    """
+    Values and probability weights of a random variable on a grid that is even
+    in logit(probability), so both tails are resolved down to 1e-13.
+    """
+    logit = np.linspace(-30.0, 30.0, points + 1)
+    # Below the median work with the CDF, above it with the survival function,
+    # so neither tail loses its digits to 1 - x.
+    below = logit[logit <= 0.0]
+    above = logit[logit > 0.0]
+    edges = np.concatenate(
+        [distribution.ppf(1.0 / (1.0 + np.exp(-below))), distribution.isf(1.0 / (1.0 + np.exp(above)))]
+    )
+    weights = np.concatenate(
+        [
+            np.diff(distribution.cdf(edges[: len(below)])),
+            [distribution.sf(edges[len(below) - 1]) - distribution.sf(edges[len(below)])],
+            -np.diff(distribution.sf(edges[len(below) :])),
+        ]
+    )
+    return 0.5 * (edges[1:] + edges[:-1]), weights
+
+
+@functools.lru_cache(maxsize=4096)
+def _clutter_false_alarm_probability(
+    design_pfa: float, cnr_db: float, family: str, shape: float, n_pulses: int
+) -> float:
+    from scipy import special, stats
+
+    cnr = 10.0 ** (cnr_db / 10.0)
+    if family == "weibull":
+        k = shape / 2.0  # shape of the power
+        intensity, weights = _tail_grid(
+            stats.weibull_min(k, scale=1.0 / special.gamma(1.0 + 1.0 / k)), 800
+        )
+    else:
+        speckle, speckle_weights = _tail_grid(stats.expon(), 240)
+        if shape > 200.0:
+            intensity, weights = speckle, speckle_weights
+        else:
+            texture, texture_weights = _tail_grid(stats.gamma(shape, scale=1.0 / shape), 240)
+            intensity = np.outer(texture, speckle).ravel()
+            weights = np.outer(texture_weights, speckle_weights).ravel()
+    # Threshold on the sum of N pulses, scaled to the mean interference power.
+    threshold = special.gammainccinv(n_pulses, design_pfa) * (1.0 + cnr)
+    crossing = stats.ncx2.sf(2.0 * threshold, 2 * n_pulses, 2.0 * n_pulses * cnr * intensity)
+    return float(np.sum(weights * crossing) / np.sum(weights))
 
 
 class ClutterModel:
@@ -301,6 +352,40 @@ class ClutterModel:
             - gammaln(shape_nu)
         )
         return float(min(np.exp(log_p), 1.0))
+
+    @staticmethod
+    def false_alarm_probability(
+        design_pfa: float,
+        clutter_to_noise: float,
+        family: str,
+        shape: float,
+        n_pulses: int = 1,
+    ) -> float:
+        """
+        Probability that a cell of clutter plus noise crosses a threshold set for
+        ``design_pfa`` in Gaussian interference of the same mean power.
+
+        The clutter echo keeps its value over the dwell (slow clutter): with
+        intensity p times the mean clutter power, the sum of N square-law pulses
+        of clutter plus unit noise is non-central chi-square with 2N degrees of
+        freedom and non-centrality 2 N c p, and the result is its exceedance
+        averaged over p. ``family`` is "k" (``shape`` = nu, gamma texture times
+        exponential speckle) or "weibull" (``shape`` of the amplitude, 2 =
+        Rayleigh). With N = 1 and Rayleigh clutter the answer is ``design_pfa``.
+        """
+        if not 0.0 < design_pfa < 1.0 or clutter_to_noise < 0.0 or n_pulses < 1 or shape <= 0.0:
+            raise ValueError("invalid false-alarm parameters")
+        if family not in ("k", "weibull"):
+            raise ValueError("family must be 'k' or 'weibull'")
+        if clutter_to_noise < 1e-4:
+            return float(design_pfa)
+        return _clutter_false_alarm_probability(
+            float(design_pfa),
+            round(10.0 * np.log10(clutter_to_noise), 1),
+            family,
+            round(float(shape), 3),
+            int(n_pulses),
+        )
 
     @staticmethod
     def sea_k_shape(

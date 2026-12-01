@@ -48,6 +48,9 @@ PROCESSING_SETTINGS = (
     "multipath_rms_height_m",
     "integration_mode",
     "binary_m",
+    "clutter_weibull_shape",
+    "clutter_k_shape",
+    "clutter_alarms_enabled",
     "monopulse_enabled",
     "frequency_agility_enabled",
 )

@@ -278,11 +278,17 @@ RAIN_CLUTTER_SIGMA_V_MPS = 2.0
 # beam-splitting estimate on a scanning beam (Barton 2005, radar measurement).
 ANGLE_ERROR_SLOPE = 1.6
 
-# Target id carried by a plot that no echo produced.
+# Target ids carried by plots that no target produced: noise and clutter.
 FALSE_ALARM_ID = -1
+CLUTTER_PLOT_ID = -2
 
-# Noise plots drawn in one step at most; a guard against absurd Pfa settings.
+# Range bins in which the clutter false-alarm rate is evaluated along a beam.
+CLUTTER_ALARM_RANGE_BINS = 24
+
+# Noise and clutter plots drawn in one step at most; a guard against settings
+# that would bury the display and the tracker.
 MAX_FALSE_ALARMS_PER_STEP = 64
+MAX_CLUTTER_ALARMS_PER_STEP = 12
 
 # Frequency-agile band the barrage jammer must cover, as a carrier fraction.
 FREQUENCY_AGILITY_BANDWIDTH_FRACTION = 0.1
@@ -568,6 +574,18 @@ class SimulationEngine:
 
         # Threshold crossings by noise alone become plots and reach the tracker.
         self.false_alarms_enabled = True
+
+        # Amplitude statistics of the surface clutter, which set how often it
+        # crosses the threshold: Weibull shape of land clutter (2 = Rayleigh)
+        # and K shape of sea clutter (None = empirical fit, see sea_k_shape).
+        self.clutter_weibull_shape = 2.0
+        self.clutter_k_shape: Optional[float] = None
+        # Off, the threshold is taken to hold the design Pfa in clutter as it does
+        # in noise. On, it is the threshold of a detector designed for Gaussian
+        # interference, and the clutter crosses it far more often.
+        self.clutter_alarms_enabled = False
+        self._clutter_alarm_cache: Dict[int, Tuple[np.ndarray, np.ndarray]] = {}
+        self._clutter_alarm_signature: Tuple = ()
 
         # "noncoherent": the detector sums the pulses of the dwell;
         # "binary": M-of-N second threshold (binary_m None = optimum M).
@@ -1831,28 +1849,168 @@ class SimulationEngine:
                 azimuth = wrap_to_pi(start + sweep * self._alarm_rng.random())
             else:
                 azimuth = wrap_to_pi(radar.antenna_azimuth + radar.beamwidth_rad * (self._alarm_rng.random() - 0.5))
-            range_m = float(self._alarm_rng.uniform(blind_m, max_range))
-            resolution_sigma = resolution_m / np.sqrt(12.0)
             looks.append(
-                DetectionResult(
-                    target_id=FALSE_ALARM_ID,
-                    time=self.current_time,
-                    true_range_m=float("nan"),
-                    true_azimuth_rad=float("nan"),
-                    true_elevation_rad=float("nan"),
-                    true_velocity_mps=float("nan"),
-                    true_rcs_m2=0.0,
-                    measured_range_m=range_m,
-                    measured_azimuth_rad=float(azimuth),
-                    measured_elevation_rad=0.0,
-                    snr_db=float("nan"),
-                    is_detected=True,
-                    pd=self.probability_false_alarm,
-                    range_sigma_m=float(np.hypot(self.range_noise_std, resolution_sigma)),
-                    azimuth_sigma_rad=float(np.hypot(self.angle_noise_std, radar.beamwidth_rad / np.sqrt(12.0))),
+                self._empty_cell_plot(
+                    FALSE_ALARM_ID,
+                    float(self._alarm_rng.uniform(blind_m, max_range)),
+                    float(azimuth),
+                    resolution_m,
                 )
             )
         return looks
+
+    def _clutter_alarm_settings(self) -> Tuple:
+        radar = self.radar
+        return (
+            radar.frequency_hz, radar.power_watts, radar.prf_hz, radar.pulse_width_s,
+            radar.receiver_bandwidth_hz, radar.antenna_gain_db, radar.beamwidth_rad,
+            radar.beamwidth_el_rad, radar.noise_figure_db, radar.antenna_temperature_k,
+            radar.system_losses_db, radar.polarization_tilt_deg, radar.sidelobe_level_db,
+            radar.elevation_pattern, radar.elevation_boresight_rad, radar.elevation_min_rad,
+            radar.instrumented_range_m, round(float(radar.position[2]), -1),
+            tuple(np.round(radar.state.velocity, 0)), self.probability_false_alarm,
+            self.effective_pulses, self.mti_enabled, self.mti_order, self.terrain_type,
+            self.sea_state, self.ground_model, self.land_gamma_db,
+            self.ground_relative_permittivity, self.ground_rms_height_m,
+            self.clutter_velocity_spread_mps, tuple(self.clutter_sectors),
+            self.clutter_weibull_shape, self.clutter_k_shape, self.earth_curvature,
+            self.enable_atmospheric,
+        )
+
+    def _clutter_alarm_profile(self, azimuth_rad: float) -> Tuple[np.ndarray, np.ndarray]:
+        """
+        Range-bin edges [m] and the clutter alarms expected in each bin for one
+        beam position at ``azimuth_rad``, in excess of the noise alarms.
+        """
+        radar = self.radar
+        settings = self._clutter_alarm_settings()
+        if settings != self._clutter_alarm_signature:
+            self._clutter_alarm_signature = settings
+            self._clutter_alarm_cache = {}
+        moving = bool(np.any(radar.state.velocity[:2] != 0.0))
+        key = int(round(azimuth_rad / radar.beamwidth_rad)) if (self.clutter_sectors or moving) else 0
+        cached = self._clutter_alarm_cache.get(key)
+        if cached is not None:
+            return cached
+
+        resolution_m = SPEED_OF_LIGHT * self.compressed_pulse_width_s / 2.0
+        start = max(SPEED_OF_LIGHT * radar.pulse_width_s / 2.0, 100.0)
+        edges = np.linspace(start, max(radar.instrumented_range_m, start + 1.0), CLUTTER_ALARM_RANGE_BINS + 1)
+        expected = np.zeros(CLUTTER_ALARM_RANGE_BINS)
+        radar_height = max(float(radar.position[2]), 0.0)
+        n_pulses = self.effective_pulses
+        pfa = self.probability_false_alarm
+        # The lowest beam of a stacked antenna looks along the surface.
+        beam_elevation = max(radar.elevation_min_rad, 0.0) + 0.5 * radar.beamwidth_el_rad
+        geom = {"azimuth_rad": float(azimuth_rad), "elevation_rad": float(beam_elevation)}
+        tilt = np.radians(radar.polarization_tilt_deg)
+        params = self._radar_params
+        for index in range(CLUTTER_ALARM_RANGE_BINS):
+            range_m = 0.5 * (edges[index] + edges[index + 1])
+            if self.earth_curvature:
+                grazing = grazing_angle_rad(radar_height, range_m)
+            else:
+                grazing = float(np.arcsin(np.clip(radar_height / range_m, 0.0, 1.0)))
+            if grazing <= 0.0:
+                break  # beyond the clutter horizon, and so is every bin after it
+            _, _, clutter_rcs, improvement, _, model = self._surface_clutter(geom, range_m, grazing)
+            if clutter_rcs <= 0.0:
+                continue
+            clutter_to_noise = (
+                10.0
+                ** (
+                    calculate_snr(
+                        params,
+                        clutter_rcs / improvement,
+                        range_m,
+                        atmospheric_loss_db=self._gas_loss_db(0.0, range_m),
+                    )
+                    / 10.0
+                )
+                * self.pulse_compression_gain
+            )
+            if model == "nrl_five_parameter":
+                shape = self.clutter_k_shape
+                if shape is None:
+                    shape = ClutterModel.sea_k_shape(
+                        grazing, range_m * radar.beamwidth_rad, "VV" if abs(tilt) > np.pi / 4 else "HH"
+                    )
+                family = "k"
+            else:
+                family, shape = "weibull", self.clutter_weibull_shape
+            excess = (
+                ClutterModel.false_alarm_probability(pfa, clutter_to_noise, family, shape, n_pulses)
+                - pfa
+            )
+            expected[index] = max(excess, 0.0) * (edges[index + 1] - edges[index]) / resolution_m
+        self._clutter_alarm_cache[key] = (edges, expected)
+        return edges, expected
+
+    def _clutter_alarm_looks(self, dt: float) -> List[DetectionResult]:
+        """
+        Threshold crossings by surface clutter in the cells swept during this step.
+
+        Clutter that keeps its value over the dwell does not average down like
+        noise, and spiky clutter has a longer tail than the Gaussian interference
+        the threshold was set for; both raise the false-alarm probability of a
+        cell above the design value (``ClutterModel.false_alarm_probability``).
+        """
+        radar = self.radar
+        if not (
+            self.false_alarms_enabled
+            and self.clutter_enabled
+            and self.scan_gated_detection
+            and self.clutter_alarms_enabled
+        ):
+            return []
+        legs = radar.swept_legs or [(radar.antenna_azimuth, 0.0)]
+        resolution_m = SPEED_OF_LIGHT * self.compressed_pulse_width_s / 2.0
+        looks: List[DetectionResult] = []
+        for start, sweep in legs:
+            positions = abs(sweep) / radar.beamwidth_rad if sweep else min(dt / self.dwell_time_s, 1.0)
+            edges, expected = self._clutter_alarm_profile(wrap_to_pi(start + 0.5 * sweep))
+            counts = self._alarm_rng.poisson(expected * positions)
+            for index in np.nonzero(counts)[0]:
+                for _ in range(int(counts[index])):
+                    if len(looks) >= MAX_CLUTTER_ALARMS_PER_STEP:
+                        return looks
+                    if sweep:
+                        azimuth = wrap_to_pi(start + sweep * self._alarm_rng.random())
+                    else:
+                        azimuth = wrap_to_pi(start + radar.beamwidth_rad * (self._alarm_rng.random() - 0.5))
+                    looks.append(
+                        self._empty_cell_plot(
+                            CLUTTER_PLOT_ID,
+                            float(self._alarm_rng.uniform(edges[index], edges[index + 1])),
+                            float(azimuth),
+                            resolution_m,
+                        )
+                    )
+        return looks
+
+    def _empty_cell_plot(
+        self, plot_id: int, range_m: float, azimuth_rad: float, resolution_m: float
+    ) -> DetectionResult:
+        """A plot in a cell that holds no target; its accuracy is that of the cell."""
+        return DetectionResult(
+            target_id=plot_id,
+            time=self.current_time,
+            true_range_m=float("nan"),
+            true_azimuth_rad=float("nan"),
+            true_elevation_rad=float("nan"),
+            true_velocity_mps=float("nan"),
+            true_rcs_m2=0.0,
+            measured_range_m=range_m,
+            measured_azimuth_rad=azimuth_rad,
+            measured_elevation_rad=0.0,
+            snr_db=float("nan"),
+            is_detected=True,
+            pd=self.probability_false_alarm,
+            range_sigma_m=float(np.hypot(self.range_noise_std, resolution_m / np.sqrt(12.0))),
+            azimuth_sigma_rad=float(
+                np.hypot(self.angle_noise_std, self.radar.beamwidth_rad / np.sqrt(12.0))
+            ),
+        )
 
     def _plot_position(self, look: DetectionResult) -> Tuple[float, float]:
         offset = enu_from_polar(
@@ -1996,7 +2154,7 @@ class SimulationEngine:
                 tracker_plots.append(look)
         self.false_targets = active_false_targets
 
-        for look in self._false_alarm_looks(dt):
+        for look in self._false_alarm_looks(dt) + self._clutter_alarm_looks(dt):
             self.pending_plots.append(look)
             tracker_plots.append(look)
 

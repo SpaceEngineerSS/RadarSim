@@ -118,6 +118,8 @@ SCHEMA: Dict[str, Any] = {
             "terrain_type": None,
             "sea_state": None,
             "velocity_spread_mps": None,
+            "weibull_shape": None,
+            "k_shape": None,
             "sectors": [
                 {
                     "name": None,
@@ -182,6 +184,7 @@ SCHEMA: Dict[str, Any] = {
         "earth_curvature": None,
         "multipath": {"enabled": None, "rms_height_m": None},
         "false_alarms": None,
+        "clutter_alarms": None,
         "integration": {"mode": None, "m": None},
         "monopulse": {"enabled": None},
         "tracker": {"process_noise_mps2": None, "confirm_hits": None, "max_misses": None},

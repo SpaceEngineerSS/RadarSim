@@ -279,6 +279,8 @@ class EnvironmentConfig:
     ground_relative_permittivity_loss: float = 0.8
     ground_rms_height_m: float = 0.01
     clutter_velocity_spread_mps: Optional[float] = None
+    clutter_weibull_shape: float = 2.0
+    clutter_k_shape: Optional[float] = None
     clutter_sectors: List[ClutterSectorConfig] = field(default_factory=list)
     terrain: Optional[TerrainConfigSpec] = None
 
@@ -326,6 +328,7 @@ class ScenarioConfig:
     multipath_enabled: bool = False
     multipath_rms_height_m: Optional[float] = None
     false_alarms_enabled: bool = True
+    clutter_alarms_enabled: bool = False
     earth_curvature: bool = True
     integration_mode: str = "noncoherent"
     binary_m: Optional[int] = None
@@ -459,6 +462,7 @@ class ScenarioLoader:
                 else None
             ),
             false_alarms_enabled=bool(sim.get("false_alarms", True)),
+            clutter_alarms_enabled=bool(sim.get("clutter_alarms", False)),
             earth_curvature=bool(sim.get("earth_curvature", True)),
             integration_mode=str(integration.get("mode", "noncoherent")).lower(),
             binary_m=int(integration["m"]) if integration.get("m") is not None else None,
@@ -728,6 +732,10 @@ class ScenarioLoader:
             ),
             ground_rms_height_m=float(ground.get("rms_height_m", 0.01)),
             clutter_velocity_spread_mps=float(spread) if spread is not None else None,
+            clutter_weibull_shape=float(clutter.get("weibull_shape", 2.0)),
+            clutter_k_shape=(
+                float(clutter["k_shape"]) if clutter.get("k_shape") is not None else None
+            ),
             clutter_sectors=sectors,
             terrain=terrain,
         )
@@ -927,6 +935,13 @@ class ScenarioLoader:
         engine.multipath_enabled = cfg.multipath_enabled
         engine.multipath_rms_height_m = cfg.multipath_rms_height_m
         engine.false_alarms_enabled = cfg.false_alarms_enabled
+        engine.clutter_alarms_enabled = cfg.clutter_alarms_enabled
+        if env.clutter_weibull_shape <= 0.0 or (
+            env.clutter_k_shape is not None and env.clutter_k_shape <= 0.0
+        ):
+            raise ValueError("environment.clutter weibull_shape and k_shape must be positive")
+        engine.clutter_weibull_shape = env.clutter_weibull_shape
+        engine.clutter_k_shape = env.clutter_k_shape
         engine.integration_mode = cfg.integration_mode
         engine.binary_m = cfg.binary_m
         engine.monopulse_enabled = cfg.monopulse_enabled

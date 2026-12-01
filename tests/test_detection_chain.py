@@ -22,7 +22,7 @@ from radarsim.physics.dwell import (
 from radarsim.physics.ecm import ECMSimulator
 from radarsim.physics.propagation import horizon_range_m, lobe_elevations_rad
 from radarsim.physics.rcs import SwerlingModel
-from radarsim.simulation.engine import FALSE_ALARM_ID, SimulationEngine
+from radarsim.simulation.engine import CLUTTER_PLOT_ID, FALSE_ALARM_ID, SimulationEngine
 from radarsim.simulation.events import EventKind
 from radarsim.simulation.objects import Radar, ScanType, Target
 
@@ -517,3 +517,35 @@ def test_pre_5_mti_threshold_key_is_accepted_and_ignored():
     loader = ScenarioLoader.from_dict(data)
     assert loader.warnings == []
     assert loader.create_simulation_engine().mti_enabled
+
+
+def test_clutter_alarms_are_off_unless_asked_for_and_follow_the_clutter():
+    def engine_with(enabled: bool, mti: bool = False) -> SimulationEngine:
+        radar = _radar(position=np.array([0.0, 0.0, 30.0]), scan_rate_rpm=12.0, power_watts=200.0)
+        engine = SimulationEngine(
+            radar, [], dt=0.05, seed=6, enable_clutter=True, terrain_type="sea", sea_state=4,
+        )
+        engine.enable_tracking = False
+        engine.clutter_alarms_enabled = enabled
+        engine.mti_enabled = mti
+        return engine
+
+    def clutter_plots(engine: SimulationEngine) -> list:
+        plots = []
+        for _ in range(200):  # two scans
+            engine.step()
+            plots += [p for p in engine.pending_plots if p.target_id == CLUTTER_PLOT_ID]
+            engine.pending_plots.clear()
+        return plots
+
+    assert clutter_plots(engine_with(False)) == []
+    engine = engine_with(True)
+    per_beam = engine._clutter_alarm_profile(0.0)[1].sum()
+    plots = clutter_plots(engine)
+    expected = per_beam * 2 * 360.0 / 1.5  # two scans of 240 beam positions
+    assert 20.0 < expected < 1500.0  # below the per-step cap, so the count is a Poisson draw
+    assert abs(len(plots) - expected) < 5.0 * np.sqrt(expected)
+    horizon = horizon_range_m(30.0)  # 22.6 km: no sea, and no alarms, beyond it
+    assert max(p.measured_range_m for p in plots) < horizon + 4_000.0
+    # The canceller takes most of the clutter away, and the alarms with it.
+    assert engine_with(True, mti=True)._clutter_alarm_profile(0.0)[1].sum() < 0.2 * per_beam

@@ -177,3 +177,60 @@ def test_zero_clutter_preserves_thermal_snr():
     assert ClutterModel.signal_to_noise_plus_clutter_db(
         13.5, 2.0, 0.0
     ) == pytest.approx(13.5)
+
+
+# ------------------------------------------------- false alarms in clutter
+
+
+def test_rayleigh_clutter_and_one_pulse_keep_the_design_false_alarm_rate():
+    for cnr in (0.5, 10.0, 1000.0):
+        assert ClutterModel.false_alarm_probability(1e-6, cnr, "weibull", 2.0) == pytest.approx(
+            1e-6, rel=0.01
+        )
+        assert ClutterModel.false_alarm_probability(1e-6, cnr, "k", 5000.0) == pytest.approx(
+            1e-6, rel=0.01
+        )
+    assert ClutterModel.false_alarm_probability(1e-6, 0.0, "k", 0.3, 8) == 1e-6
+
+
+def test_clutter_dominated_cell_tends_to_the_clutter_exceedance():
+    threshold = -np.log(1e-4)
+    assert ClutterModel.false_alarm_probability(1e-4, 1e5, "k", 1.0) == pytest.approx(
+        ClutterModel.k_distribution_exceedance(threshold, 1.0), rel=0.05
+    )
+    assert ClutterModel.false_alarm_probability(1e-4, 1e5, "weibull", 1.2) == pytest.approx(
+        ClutterModel.weibull_exceedance(threshold, 1.2), rel=0.05
+    )
+
+
+@pytest.mark.parametrize(
+    "family, shape, cnr, pulses",
+    [("k", 1.0, 10.0, 1), ("k", 0.5, 3.0, 4), ("weibull", 1.2, 10.0, 1), ("weibull", 2.0, 10.0, 4)],
+)
+def test_clutter_false_alarm_probability_matches_a_monte_carlo(family, shape, cnr, pulses):
+    from scipy import special
+
+    trials, pfa = 1_000_000, 1e-3
+    rng = np.random.default_rng(17)
+    if family == "k":
+        intensity = rng.gamma(shape, 1.0 / shape, trials) * rng.exponential(1.0, trials)
+    else:
+        k = shape / 2.0
+        intensity = rng.weibull(k, trials) / special.gamma(1.0 + 1.0 / k)
+    clutter = np.sqrt(cnr * intensity)[:, None]  # holds its value over the dwell
+    noise = (
+        rng.standard_normal((trials, pulses)) + 1j * rng.standard_normal((trials, pulses))
+    ) / np.sqrt(2)
+    statistic = (np.abs(clutter + noise) ** 2).sum(axis=1)
+    measured = np.mean(statistic > special.gammainccinv(pulses, pfa) * (1.0 + cnr))
+    assert ClutterModel.false_alarm_probability(pfa, cnr, family, shape, pulses) == pytest.approx(
+        measured, rel=0.06
+    )
+
+
+def test_spikier_clutter_and_frozen_clutter_raise_the_false_alarm_rate():
+    rate = ClutterModel.false_alarm_probability
+    assert rate(1e-6, 10.0, "k", 0.3) > rate(1e-6, 10.0, "k", 3.0) > 1e-6
+    assert rate(1e-6, 10.0, "weibull", 1.0) > rate(1e-6, 10.0, "weibull", 1.6) > 1e-6
+    # Rayleigh clutter that does not change over eight pulses is not averaged.
+    assert rate(1e-6, 10.0, "weibull", 2.0, 8) > 1e-3
