@@ -274,6 +274,10 @@ SEA_CLUTTER_SIGMA_V_MPS = 1.0
 # a mid value of the 1 to 4 m/s Nathanson (1991) tabulates for precipitation.
 RAIN_CLUTTER_SIGMA_V_MPS = 2.0
 
+# The rain reflectivity eta = pi^5 |K|^2 Z / lambda^4 assumes drops much smaller
+# than the wavelength; above about X band the larger drops leave that regime.
+RAIN_RAYLEIGH_MAX_FREQUENCY_GHZ = 12.0
+
 # Angle accuracy sigma = theta_3 / (k sqrt(2 SNR)); k = 1.6 is the slope of a
 # beam-splitting estimate on a scanning beam (Barton 2005, radar measurement).
 ANGLE_ERROR_SLOPE = 1.6
@@ -802,6 +806,19 @@ class SimulationEngine:
             ranges_m.append(geom["range_m"])
             velocities_mps.append(geom["radial_velocity_mps"])
             snrs.append(max(self._thermal_snr(look) * two_way, 1e-12))
+        # A repeater's false echo and a chaff cloud are echoes like any other.
+        for false_target in self.false_targets:
+            geom = radar.calculate_target_geometry(false_target.position, false_target.velocity)
+            offset = wrap_to_pi(geom["azimuth_rad"] - radar.antenna_azimuth)
+            if abs(offset) > 2.0 * radar.beamwidth_rad or geom["range_m"] < 100.0:
+                continue
+            thermal = (
+                10.0 ** (calculate_snr(self._radar_params, false_target.rcs_m2, geom["range_m"]) / 10.0)
+                * self.pulse_compression_gain
+            )
+            ranges_m.append(geom["range_m"])
+            velocities_mps.append(geom["radial_velocity_mps"])
+            snrs.append(max(thermal * radar.azimuth_gain(offset) ** 2, 1e-12))
 
         # Open the receive window on the nearest echo if the map cannot hold
         # the whole unambiguous interval.
@@ -1638,6 +1655,13 @@ class SimulationEngine:
         # Rain volume clutter in the target's resolution cell
         rain_clutter_loss_db = 0.0
         if self.rain_rate_mm_hr > 0.0 and range_m > 100.0 and target_z < self.rain_height_m and visible:
+            if freq_ghz > RAIN_RAYLEIGH_MAX_FREQUENCY_GHZ and "rain_mie" not in self._warned_models:
+                self._warned_models.add("rain_mie")
+                self._emit(
+                    EventKind.MODEL_LIMIT,
+                    f"Rain echo at {freq_ghz:.0f} GHz is computed with Rayleigh scattering, "
+                    "which overestimates it once the drops are no longer small against the wavelength",
+                )
             eta = ClutterModel.rain_reflectivity_marshall_palmer(self.rain_rate_mm_hr, freq_ghz)
             rain_clutter_rcs = ClutterModel.volume_clutter_rcs(
                 eta,

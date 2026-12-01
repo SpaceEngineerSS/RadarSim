@@ -611,3 +611,45 @@ def test_range_doppler_map_shows_clutter_inside_the_horizon_and_jamming_everywhe
     jammed = _one_map(jammed_engine)
     empty = np.abs(quiet.velocity_axis_mps) > 5.0
     assert jammed.data_linear[empty][:, far].mean() > 10.0 * quiet.data_linear[empty][:, far].mean()
+
+
+def test_rain_echo_above_x_band_is_flagged_once():
+    radar = _radar(frequency_hz=35e9, scan_rate_rpm=0.0)
+    engine = SimulationEngine(
+        radar, [_target([0.0, 5_000.0, 500.0])], scan_gated_detection=False, rain_rate_mm_hr=10.0, seed=1
+    )
+    engine.step()
+    assert [e.kind for e in engine.events].count(EventKind.MODEL_LIMIT) == 1
+    engine.step()
+    assert EventKind.MODEL_LIMIT not in [e.kind for e in engine.events]
+
+    x_band = SimulationEngine(
+        _radar(frequency_hz=9e9, scan_rate_rpm=0.0), [_target([0.0, 5_000.0, 500.0])],
+        scan_gated_detection=False, rain_rate_mm_hr=10.0, seed=1,
+    )
+    x_band.step()
+    assert EventKind.MODEL_LIMIT not in [e.kind for e in x_band.events]
+
+
+def test_repeater_false_echo_appears_in_the_range_doppler_map():
+    engine = _map_engine()
+    target = engine.targets[0]
+    target.has_jammer = target.jammer_active = True
+    target.ecm_type = "drfm"
+    target.drfm_capture_dwell_s = 0.0
+    target.drfm_pull_rate_mps = 20_000.0  # walks off by 2 km within a tenth of a second
+    target.drfm_max_pull_m = 2_000.0
+    engine.set_ecm_mode(True)
+    for _ in range(120):
+        engine.radar.antenna_azimuth = 0.0
+        engine.step(0.001)
+    assert engine.false_targets
+    rd = engine._rd_map
+    ghost_range = float(np.linalg.norm(engine.false_targets[-1].position - engine.radar.position))
+    assert ghost_range > 13_000.0
+    profile = rd.data_linear.max(axis=0)
+    skin = np.argmin(np.abs(rd.range_axis_m - 12_010.0))
+    ghost = np.argmin(np.abs(rd.range_axis_m - ghost_range))
+    floor = np.median(profile)
+    assert profile[skin - 2 : skin + 3].max() > 100.0 * floor
+    assert profile[ghost - 3 : ghost + 4].max() > 100.0 * floor
