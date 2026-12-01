@@ -188,7 +188,14 @@ SCHEMA: Dict[str, Any] = {
         "clutter_alarms": None,
         "integration": {"mode": None, "m": None},
         "monopulse": {"enabled": None},
-        "tracker": {"process_noise_mps2": None, "confirm_hits": None, "max_misses": None},
+        "tracker": {
+            "filter": None,
+            "association": None,
+            "process_noise_mps2": None,
+            "confirm_hits": None,
+            "confirm_window": None,
+            "max_misses": None,
+        },
         "eccm": {"frequency_agility": None},
     },
 }

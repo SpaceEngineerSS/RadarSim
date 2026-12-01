@@ -61,7 +61,7 @@ from radarsim.physics.rain import ITU_R_P838
 from radarsim.physics.rcs import SwerlingModel
 from radarsim.physics.terrain import TerrainMap
 from radarsim.signal.pulse_doppler import PulseDopplerProcessor, RangeDopplerMap
-from radarsim.tracking import TrackManager
+from radarsim.tracking import Plot, TrackManager
 from radarsim.tracking.monopulse import MonopulseEstimator
 
 from .events import JAMMED_LOSS_DB, EventKind, SimEvent
@@ -109,6 +109,7 @@ class DetectionResult:
     mti_response_db: float = 0.0
     range_sigma_m: float = float("nan")  # 1-sigma accuracy of this measurement
     azimuth_sigma_rad: float = float("nan")
+    elevation_sigma_rad: float = float("nan")  # nan: the plot carries no elevation
     atmospheric_loss_db: float = 0.0
     rain_attenuation_db: float = 0.0
     surface_clutter_loss_db: float = 0.0
@@ -539,6 +540,7 @@ class SimulationEngine:
         self._masked_targets: set = set()
         self._jammed_targets: set = set()
         self._track_status: Dict[int, str] = {}
+        self._announced_tracks: set = set()
         self.track_manager = TrackManager(
             gate_distance=TRACK_GATE_DISTANCE_M,
             max_misses=3,  # Missed scans before a confirmed track is dropped
@@ -1240,10 +1242,15 @@ class SimulationEngine:
 
     def _track_events(self) -> None:
         current = {track.id: track.status.value for track in self.tracks}
+        for track in self.tracks:
+            # A lone plot is not yet a track: most of them are noise. The track
+            # is announced when a second plot has given it a velocity.
+            if track.hits >= 2 and track.id not in self._announced_tracks:
+                self._announced_tracks.add(track.id)
+                self._emit(EventKind.TRACK_INITIATED, f"Track {track.id} initiated", track_id=track.id)
+        self._announced_tracks &= set(current)
         for track_id, status in current.items():
             before = self._track_status.get(track_id)
-            if before is None:
-                self._emit(EventKind.TRACK_INITIATED, f"Track {track_id} initiated", track_id=track_id)
             if status == "confirmed" and before not in ("confirmed", "coasting"):
                 self._emit(EventKind.TRACK_CONFIRMED, f"Track {track_id} confirmed", track_id=track_id)
         for track_id, before in self._track_status.items():
@@ -1715,7 +1722,7 @@ class SimulationEngine:
         is_detected = bool(draw and illuminated and self.rng.random() < pd)
 
         measured_range = measured_az = measured_el = float("nan")
-        range_sigma = azimuth_sigma = float("nan")
+        range_sigma = azimuth_sigma = elevation_sigma = float("nan")
         if is_detected:
             # Thermal accuracy of a matched-filter estimate, sigma = resolution /
             # sqrt(2 SNR) with the SNR after integration (Barton 2005, Sec. 8.1),
@@ -1744,6 +1751,9 @@ class SimulationEngine:
                 )
                 measured_az = monopulse.measured_azimuth_rad
                 measured_el = monopulse.measured_elevation_rad
+                azimuth_sigma = elevation_sigma = float(
+                    self._monopulse_estimator().angular_accuracy(10.0 ** (snr_db / 10.0))
+                )
             else:
                 measured_az = wrap_to_pi(geom["azimuth_rad"] + self.rng.normal(0.0, azimuth_sigma))
                 elevation_sigma = float(
@@ -1796,6 +1806,8 @@ class SimulationEngine:
             range_trip=trip,
             range_sigma_m=range_sigma,
             azimuth_sigma_rad=azimuth_sigma,
+            # A fan beam shaped in elevation does not measure it.
+            elevation_sigma_rad=elevation_sigma if radar.elevation_pattern != "csc2" else float("nan"),
         )
 
     def _surface_clutter(
@@ -2132,6 +2144,45 @@ class SimulationEngine:
             float(self.radar.position[1] + offset[1]),
         )
 
+    def _tracker_plot(self, look: DetectionResult) -> Plot:
+        """
+        The plot as the tracker receives it: plan position with the covariance
+        of the range and azimuth measurement, and height where the radar
+        measures elevation. Without elevation the slant range stands in for the
+        ground range, as it does on a two-coordinate radar.
+        """
+        slant, sigma_r = look.measured_range_m, look.range_sigma_m
+        altitude = altitude_sigma = None
+        ground, ground_sigma = slant, sigma_r
+        if np.isfinite(look.elevation_sigma_rad):
+            elevation, sigma_el = look.measured_elevation_rad, look.elevation_sigma_rad
+            ground = slant * np.cos(elevation)
+            ground_sigma = float(np.hypot(sigma_r * np.cos(elevation), slant * np.sin(elevation) * sigma_el))
+            altitude = float(self.radar.position[2] + slant * np.sin(elevation))
+            altitude_sigma = float(
+                np.hypot(sigma_r * np.sin(elevation), slant * np.cos(elevation) * sigma_el)
+            )
+        return Plot.from_polar(
+            float(ground),
+            look.measured_azimuth_rad,
+            float(ground_sigma),
+            look.azimuth_sigma_rad,
+            (float(self.radar.position[0]), float(self.radar.position[1])),
+            altitude_m=altitude,
+            altitude_sigma_m=altitude_sigma,
+            source_id=look.target_id,
+        )
+
+    def _false_plot_density(self) -> float:
+        """Noise plots per square metre in one pass of the beam, for the PDA weights."""
+        radar = self.radar
+        if not self.false_alarms_enabled:
+            return 1e-14
+        resolution_m = SPEED_OF_LIGHT * self.compressed_pulse_width_s / 2.0
+        # Pfa per cell over the plan area of a cell, R dR dtheta, at mid range.
+        cell_area = resolution_m * 0.5 * radar.instrumented_range_m * radar.beamwidth_rad
+        return max(self.probability_false_alarm / cell_area, 1e-14)
+
     def step(self, dt: float = None) -> List[DetectionResult]:
         """
         Advance simulation by one time step.
@@ -2287,8 +2338,9 @@ class SimulationEngine:
             # A sector raster passes each azimuth twice per cycle at uneven
             # intervals, so only the shorter half-cycle is guarded.
             revisit_guard_s = 0.25 * revisit_s
+            self.track_manager.clutter_density = self._false_plot_density()
             self.tracks = self.track_manager.update(
-                [self._plot_position(plot) for plot in tracker_plots],
+                [self._tracker_plot(plot) for plot in tracker_plots],
                 dt,
                 in_coverage=coverage,
                 revisit_guard_s=revisit_guard_s,
@@ -2358,6 +2410,7 @@ class SimulationEngine:
         self._masked_targets = set()
         self._jammed_targets = set()
         self._track_status = {}
+        self._announced_tracks = set()
         self.pending_looks = {}
         self.pending_plots.clear()
         self._last_false_generation = {}

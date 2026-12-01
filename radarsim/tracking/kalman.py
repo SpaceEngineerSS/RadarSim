@@ -192,10 +192,16 @@ class LinearKalmanFilter:
         return KalmanState(x=x_pred, P=P_pred)
 
     def update(
-        self, state: KalmanState, measurement: Tuple[float, float]
+        self,
+        state: KalmanState,
+        measurement: Tuple[float, float],
+        measurement_covariance: Optional[np.ndarray] = None,
     ) -> KalmanState:
         """
         Update state with measurement.
+
+        ``measurement_covariance`` is the 2 x 2 covariance of this measurement;
+        without it the filter's own isotropic R is used.
 
         Update equations:
             y = z - H * x          (innovation)
@@ -212,12 +218,13 @@ class LinearKalmanFilter:
             Updated state
         """
         z = np.array(measurement, dtype=np.float64)
+        R = self.R if measurement_covariance is None else np.asarray(measurement_covariance)
 
         # Innovation (measurement residual)
         y = z - self.H @ state.x
 
         # Innovation covariance
-        S = self.H @ state.P @ self.H.T + self.R
+        S = self.H @ state.P @ self.H.T + R
 
         # Kalman gain
         K = np.linalg.solve(S, self.H @ state.P).T
@@ -227,7 +234,7 @@ class LinearKalmanFilter:
 
         # Covariance update (Joseph form for numerical stability)
         I_KH = np.eye(4) - K @ self.H
-        P_new = I_KH @ state.P @ I_KH.T + K @ self.R @ K.T
+        P_new = I_KH @ state.P @ I_KH.T + K @ R @ K.T
 
         return KalmanState(x=x_new, P=0.5 * (P_new + P_new.T))
 

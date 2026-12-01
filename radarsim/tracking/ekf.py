@@ -299,6 +299,36 @@ class ExtendedKalmanFilter:
 
         return KalmanState(x=x_new, P=P_new)
 
+    def update_compass(
+        self,
+        state: KalmanState,
+        ground_range_m: float,
+        azimuth_rad: float,
+        range_sigma_m: float,
+        azimuth_sigma_rad: float,
+        sensor_xy: Tuple[float, float] = (0.0, 0.0),
+    ) -> KalmanState:
+        """
+        Update with the (ground range, azimuth) a radar at ``sensor_xy`` measured.
+
+        Azimuth is clockwise from North, as everywhere else in the simulator; the
+        measurement function works with the angle from East, pi/2 - azimuth. The
+        state is moved to sensor-centred coordinates for the update and back.
+        Nothing is kept on the filter: one instance serves any number of tracks.
+        """
+        offset = np.array([sensor_xy[0], sensor_xy[1], 0.0, 0.0])
+        local = state.x - offset
+        predicted = self._measurement_function(local)
+        residual = np.array([ground_range_m, np.pi / 2.0 - azimuth_rad]) - predicted
+        residual[1] = self._wrap_angle(residual[1])
+        H = self._measurement_jacobian(local)
+        R = np.diag([range_sigma_m**2, azimuth_sigma_rad**2])
+        S = H @ state.P @ H.T + R
+        K = state.P @ H.T @ self._invert_2x2(S)
+        joseph = np.eye(4) - K @ H
+        P_new = joseph @ state.P @ joseph.T + K @ R @ K.T
+        return KalmanState(x=local + K @ residual + offset, P=0.5 * (P_new + P_new.T))
+
     def update_cartesian(
         self,
         state: KalmanState,

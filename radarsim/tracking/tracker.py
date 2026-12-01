@@ -1,21 +1,27 @@
-# Developed by Mehmet Gümüş (@SpaceEngineerSS) - RadarSim v2.x
 """
-Track Manager for Multi-Target Tracking
+Track manager for multi-target tracking.
 
-Manages multiple radar tracks using Kalman Filters and Nearest-Neighbor
-data association. Handles track initiation, maintenance, and deletion.
+Plots are associated with tracks by a global nearest-neighbour assignment or,
+for established tracks in clutter, by probabilistic data association; tracks
+are filtered by a Kalman filter on converted measurements, an extended Kalman
+filter on the polar measurement, or an interacting multiple model filter.
+Initiation is M-of-N.
 
-Track Lifecycle:
+Track lifecycle:
     TENTATIVE -> CONFIRMED -> COASTING -> DELETED
 
-Reference:
-    - Blackman, S. "Multiple-Target Tracking with Radar Applications", 1986
-    - Bar-Shalom, Y. "Multitarget-Multisensor Tracking", 1990
+References:
+    Blackman, S.S., "Multiple-Target Tracking with Radar Applications", 1986
+    Bar-Shalom, Y., Li, X.R. & Kirubarajan, T., "Estimation with Applications to
+        Tracking and Navigation", 2001
+    Bar-Shalom, Y., Daum, F. & Huang, J., "The Probabilistic Data Association
+        Filter", IEEE Control Systems Magazine, Vol. 29, No. 6, 2009
 """
 
+from collections import deque
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Callable, Dict, List, Optional, Tuple, cast
+from typing import Any, Callable, Deque, Dict, List, Optional, Sequence, Tuple, Union
 
 import numpy as np
 from scipy.optimize import linear_sum_assignment
@@ -24,11 +30,26 @@ from scipy.stats import chi2
 from radarsim.physics.geometry import heading_from_velocity
 
 from .ekf import ExtendedKalmanFilter
+from .imm import IMMFilter, IMMState
 from .kalman import KalmanState, LinearKalmanFilter
+from .measurement import Plot
 
 # Predicate telling whether a track position (x, y) was inside the radar's
 # coverage during the current update (e.g. swept by the beam this step).
 CoveragePredicate = Callable[[Tuple[float, float]], bool]
+
+FILTER_TYPES = ("kalman", "ekf", "imm")
+ASSOCIATION_TYPES = ("gnn", "pda")
+
+# Weight of the latest look in the running hit ratio reported as track quality.
+QUALITY_GAIN = 0.25
+
+# Vertical speed a new altitude estimate allows for, 1 sigma [m/s].
+INITIAL_VERTICAL_SPEED_SIGMA_MPS = 100.0
+
+Detection = Union[Tuple[float, float], Plot]
+FilterState = Union[KalmanState, IMMState]
+
 
 class TrackStatus(Enum):
     """Track lifecycle states."""
@@ -46,17 +67,17 @@ class Track:
 
     Attributes:
         id: Unique track identifier
-        state: Kalman filter state [x, y, vx, vy]
+        state: Filter state; ``state.x`` is [x, y, vx, vy] and ``state.P`` its covariance
         status: Track lifecycle status
-        hits: Number of successful associations
-        misses: Consecutive missed associations
-        age: Time since track creation (seconds)
-        last_update: Last measurement time
+        hits: Number of associated plots
+        misses: Consecutive looks without a plot
+        quality: Running share of looks that produced a plot, 0 to 1
+        altitude_m, vertical_speed_mps: Height estimate, when the radar measures elevation
         history: Position history for trail display
     """
 
     id: int
-    state: KalmanState
+    state: Any  # KalmanState or IMMState
     status: TrackStatus = TrackStatus.TENTATIVE
     hits: int = 1
     consecutive_hits: int = 1
@@ -65,8 +86,17 @@ class Track:
     last_update: float = 0.0
     current_time: float = 0.0
     history: List[Tuple[float, float]] = field(default_factory=list)
-    # Last associated measurement, used for two-point velocity initiation.
+    # Last associated plot, used for two-point velocity initiation.
     last_measurement: Optional[Tuple[float, float]] = None
+    last_covariance: Optional[np.ndarray] = field(default=None, repr=False)
+    # Outcome of the latest looks at the track, newest last (M-of-N logic).
+    recent: Deque[bool] = field(default_factory=deque, repr=False)
+    quality: float = 0.5
+
+    altitude_m: Optional[float] = None
+    vertical_speed_mps: float = 0.0
+    altitude_covariance: Optional[np.ndarray] = field(default=None, repr=False)
+    altitude_time: float = 0.0
 
     # Optional classification metadata supplied by a caller.
     classification: str = "Unknown"
@@ -75,44 +105,50 @@ class Track:
     @property
     def position(self) -> Tuple[float, float]:
         """Get current position (x, y) in meters."""
-        return (self.state.x[0], self.state.x[1])
+        x = self.state.x
+        return (float(x[0]), float(x[1]))
 
     @property
     def velocity(self) -> Tuple[float, float]:
         """Get current velocity (vx, vy) in m/s."""
-        return (self.state.x[2], self.state.x[3])
+        x = self.state.x
+        return (float(x[2]), float(x[3]))
 
     @property
     def speed_mps(self) -> float:
         """Get speed in m/s."""
-        return np.sqrt(self.state.x[2] ** 2 + self.state.x[3] ** 2)
+        x = self.state.x
+        return float(np.hypot(x[2], x[3]))
 
     @property
     def heading_rad(self) -> float:
         """Heading in radians, clockwise from North (ENU frame)."""
-        return heading_from_velocity(self.state.x[2:4])
+        return heading_from_velocity(np.asarray(self.state.x)[2:4])
 
     @property
     def age_seconds(self) -> float:
         """Get track age in seconds."""
         return self.current_time - self.creation_time
 
+    @property
+    def altitude_sigma_m(self) -> Optional[float]:
+        if self.altitude_covariance is None:
+            return None
+        return float(np.sqrt(self.altitude_covariance[0, 0]))
+
+    @property
+    def turn_probability(self) -> Optional[float]:
+        """Probability of the turn model (IMM only)."""
+        return self.state.turn_probability if isinstance(self.state, IMMState) else None
+
 
 class TrackManager:
     """
-    Multi-target track manager with Nearest-Neighbor association.
-
-    Features:
-        - Automatic track initiation from unassigned detections
-        - Nearest-neighbor data association with gating
-        - Track coasting (prediction-only when no measurement)
-        - Track deletion after max misses
-        - Track history for trail visualization
+    Multi-target track manager.
 
     Example:
         >>> manager = TrackManager(gate_distance=1000, max_misses=5)
-        >>> detections = [(1000, 2000), (3000, 4000)]
-        >>> tracks = manager.update(detections, dt=0.1)
+        >>> tracks = manager.update([(1000, 2000), (3000, 4000)], dt=0.1)
         >>> for track in tracks:
         ...     print(f"Track {track.id}: {track.position}")
     """
@@ -128,20 +164,32 @@ class TrackManager:
         gate_probability: float = 0.9973,
         max_target_speed_mps: float = 2000.0,
         tentative_max_misses: int = 2,
+        confirm_window: Optional[int] = None,
+        filter_type: str = "kalman",
+        association: str = "gnn",
+        detection_probability: float = 0.9,
+        clutter_density: float = 1e-10,
     ) -> None:
         """
-        Initialize Track Manager.
-
         Args:
-            gate_distance: Maximum distance for association (meters)
-            max_misses: Delete track after this many missed updates
-            confirm_hits: Hits needed to confirm tentative track
+            gate_distance: Coarse gate on the distance plot to track [m]
+            max_misses: Consecutive missed looks that delete an established track
+            confirm_hits: Plots needed to confirm a tentative track (M)
             max_history: Maximum track history length
-            process_noise: Kalman filter process noise
-            measurement_noise: Kalman filter measurement noise
-            gate_probability: Chi-square gate probability for confirmed tracks
+            process_noise: Acceleration noise of the motion model [m/s^2]; with
+                the IMM, that of its turn model
+            measurement_noise: Position sigma assumed for a bare (x, y) detection [m]
+            gate_probability: Chi-square gate probability
             max_target_speed_mps: Velocity gate for two-point track initiation
-            tentative_max_misses: Misses that delete a not-yet-confirmed track
+            tentative_max_misses: Consecutive misses that delete a tentative track
+            confirm_window: Looks within which the M plots must fall (N). None
+                means N = M: M plots on consecutive looks
+            filter_type: "kalman" (converted measurements), "ekf" (polar
+                measurement) or "imm" (constant velocity + coordinated turn)
+            association: "gnn" (one plot per track) or "pda" (established tracks
+                weigh every plot in their gate against the clutter density)
+            detection_probability: Pd assumed by the PDA weights
+            clutter_density: False plots per square metre and look (PDA)
         """
         if gate_distance <= 0.0 or measurement_noise <= 0.0:
             raise ValueError("gate distance and measurement noise must be positive")
@@ -149,35 +197,91 @@ class TrackManager:
             raise ValueError("process noise cannot be negative")
         if max_misses < 1 or confirm_hits < 1 or max_history < 1:
             raise ValueError("track count parameters must be at least one")
+        if not 0.0 < gate_probability < 1.0:
+            raise ValueError("gate_probability must be between zero and one")
+        if max_target_speed_mps <= 0.0 or tentative_max_misses < 1:
+            raise ValueError("max_target_speed_mps and tentative_max_misses must be positive")
+        if confirm_window is not None and confirm_window < confirm_hits:
+            raise ValueError("confirm_window cannot be smaller than confirm_hits")
+        if filter_type not in FILTER_TYPES:
+            raise ValueError(f"filter_type must be one of {FILTER_TYPES}")
+        if association not in ASSOCIATION_TYPES:
+            raise ValueError(f"association must be one of {ASSOCIATION_TYPES}")
+        if not 0.0 < detection_probability <= 1.0 or clutter_density < 0.0:
+            raise ValueError("invalid detection probability or clutter density")
         self.gate_distance = gate_distance
         self.max_misses = max_misses
         self.confirm_hits = confirm_hits
+        self.confirm_window = confirm_window
         self.max_history = max_history
-        if not 0.0 < gate_probability < 1.0:
-            raise ValueError("gate_probability must be between zero and one")
         self.gate_probability = gate_probability
         self.gate_threshold = float(chi2.ppf(gate_probability, df=2))
-        if max_target_speed_mps <= 0.0 or tentative_max_misses < 1:
-            raise ValueError("max_target_speed_mps and tentative_max_misses must be positive")
         self.max_target_speed_mps = max_target_speed_mps
         self.tentative_max_misses = tentative_max_misses
+        self.filter_type = filter_type
+        self.association = association
+        self.detection_probability = detection_probability
+        self.clutter_density = clutter_density
 
-        # Kalman filter for all tracks
+        # The constant-velocity Kalman filter also initiates tracks and predicts
+        # for the extended filter, which differs from it only in the update.
         self.kf = LinearKalmanFilter(
             process_noise=process_noise, measurement_noise=measurement_noise
         )
+        self._ekf = ExtendedKalmanFilter(process_noise=process_noise, snr_adapt=False)
+        self.imm_cv_process_noise = 1.0
 
-        self.use_ekf = False
-        self._ekf: Optional[ExtendedKalmanFilter] = None
-
-        # Track storage
         self.tracks: Dict[int, Track] = {}
         self._next_id = 1
         self.current_time = 0.0
 
+    # ----------------------------------------------------------- filters
+
+    @property
+    def _imm(self) -> IMMFilter:
+        return IMMFilter(
+            cv_process_noise=min(self.imm_cv_process_noise, self.kf.process_noise),
+            ct_process_noise=self.kf.process_noise,
+        )
+
+    def _as_plot(self, detection: Detection) -> Plot:
+        if isinstance(detection, Plot):
+            return detection
+        return Plot(x=float(detection[0]), y=float(detection[1]), covariance=self.kf.R)
+
+    def _predict(self, state: FilterState, dt: float) -> FilterState:
+        if isinstance(state, IMMState):
+            return self._imm.predict(state, dt)
+        return self.kf.predict(state, dt)
+
+    def _update(self, state: FilterState, plot: Plot) -> FilterState:
+        if isinstance(state, IMMState):
+            return self._imm.update(state, np.array(plot.position), plot.covariance)
+        if self.filter_type == "ekf" and plot.has_polar:
+            assert plot.ground_range_m is not None and plot.azimuth_rad is not None
+            assert plot.range_sigma_m is not None and plot.azimuth_sigma_rad is not None
+            return self._ekf.update_compass(
+                state,
+                plot.ground_range_m,
+                plot.azimuth_rad,
+                plot.range_sigma_m,
+                plot.azimuth_sigma_rad,
+                plot.sensor_xy,
+            )
+        return self.kf.update(state, plot.position, plot.covariance)
+
+    def _innovation(self, state: FilterState, plot: Plot) -> Tuple[np.ndarray, np.ndarray]:
+        """Innovation of a plot in Cartesian coordinates and its covariance."""
+        return (
+            np.array(plot.position) - np.asarray(state.x)[:2],
+            np.asarray(state.P)[:2, :2] + plot.covariance,
+        )
+
+    # ------------------------------------------------------------ update
+
     def update(
         self,
-        detections: List[Tuple[float, float]],
+        detections: Sequence[Detection],
         dt: float,
         detection_data: Optional[List[Dict]] = None,
         in_coverage: Optional[CoveragePredicate] = None,
@@ -193,16 +297,8 @@ class TrackManager:
         already seen during the current scan). Other tracks are only predicted.
         Without ``in_coverage`` every unassociated track is charged a miss.
 
-        Steps:
-            1. Predict all existing tracks
-            2. Associate detections to tracks (nearest-neighbor)
-            3. Update associated tracks with measurements
-            4. Coast unassigned tracks (predict only)
-            5. Initiate new tracks from unassigned detections
-            6. Delete stale tracks
-
         Args:
-            detections: List of (x, y) position measurements
+            detections: (x, y) positions or ``Plot`` objects
             dt: Time since last update (seconds)
             detection_data: Optional metadata for each detection
             in_coverage: Optional coverage predicate (see above)
@@ -218,56 +314,68 @@ class TrackManager:
         self.current_time += dt
         current_time = self.current_time
         covered = (lambda _position: True) if in_coverage is None else in_coverage
+        plots = [self._as_plot(detection) for detection in detections]
 
         # 1. Predict all tracks
         for track in self.tracks.values():
-            if track.status != TrackStatus.DELETED:
-                if self.use_ekf and self._ekf is not None:
-                    track.state = self._ekf.predict(track.state, dt)
-                else:
-                    track.state = self.kf.predict(track.state, dt)
+            track.state = self._predict(track.state, dt)
 
-        # 2. Data association (global nearest neighbour with gating)
-        associations, unassigned_detections, unassigned_tracks = self._associate(
-            detections
-        )
+        # 2. Data association
+        gates = self._gate(plots)
+        hit_tracks: Dict[int, int] = {}  # track id -> index of the plot that best explains it
+        used_plots: set = set()
+        if self.association == "pda":
+            for track_id, gated in gates.items():
+                track = self.tracks[track_id]
+                if track.status == TrackStatus.TENTATIVE or not gated:
+                    continue
+                track.state, best = self._pda_update(track.state, [(i, plots[i]) for i in gated])
+                hit_tracks[track_id] = best
+                used_plots.update(gated)
+        # Established tracks choose first, then tracks with a velocity, and a
+        # lone plot takes what is left: its gate is wide enough to reach the
+        # plot of a neighbouring track, which knows far better where to look.
+        associations: Dict[int, int] = {}
+        claimed = set(used_plots)
+        for tier in self._association_tiers(hit_tracks):
+            assigned, _, _ = self._assign(plots, tier, gates, claimed)
+            associations.update(assigned)
+            claimed.update(assigned.values())
 
         # 3. Update associated tracks
         for track_id, det_idx in associations.items():
             track = self.tracks[track_id]
-            measurement = detections[det_idx]
-
+            plot = plots[det_idx]
             if track.hits == 1 and track.last_measurement is not None:
-                # Two-point differencing initiation (Bar-Shalom et al. 2001, 5.5.3)
-                track.state = self._two_point_state(
-                    track.last_measurement,
-                    measurement,
-                    current_time - track.last_update,
-                )
-            elif self.use_ekf and self._ekf is not None:
-                track.state = self._ekf.update_cartesian(track.state, measurement)
+                # Two-point differencing initiation (Bar-Shalom et al. 2001, Sec. 5.5)
+                track.state = self._two_point_state(track, plot, current_time - track.last_update)
             else:
-                track.state = self.kf.update(track.state, measurement)
-            track.last_measurement = cast(Tuple[float, float], tuple(measurement))
+                track.state = self._update(track.state, plot)
+            hit_tracks[track_id] = det_idx
+            used_plots.add(det_idx)
+
+        for track_id, det_idx in hit_tracks.items():
+            track = self.tracks[track_id]
+            plot = plots[det_idx]
+            track.last_measurement = plot.position
+            track.last_covariance = plot.covariance
             track.last_update = current_time
             track.hits += 1
             track.consecutive_hits += 1
             track.misses = 0
             track.current_time = current_time
+            self._record_look(track, True)
+            self._update_altitude(track, plot)
 
-            # Promote tentative -> confirmed
-            if (
-                track.status == TrackStatus.TENTATIVE
-                and track.consecutive_hits >= self.confirm_hits
-            ) or track.status == TrackStatus.COASTING:
+            if track.status == TrackStatus.COASTING or (
+                track.status == TrackStatus.TENTATIVE and self._confirmed(track)
+            ):
                 track.status = TrackStatus.CONFIRMED
 
-            # Update history
             track.history.append(track.position)
             if len(track.history) > self.max_history:
                 track.history.pop(0)
 
-            # Copy detection metadata if available
             if detection_data and det_idx < len(detection_data):
                 data = detection_data[det_idx]
                 if "classification" in data:
@@ -276,39 +384,40 @@ class TrackManager:
                     track.confidence = data["confidence"]
 
         # 4. Charge a miss to unassociated tracks the radar looked at this update
-        for track_id in unassigned_tracks:
-            track = self.tracks[track_id]
+        for track_id, track in self.tracks.items():
+            if track_id in hit_tracks:
+                continue
             looked_at = covered(track.position) and (
                 current_time - track.last_update >= revisit_guard_s
             )
+            track.current_time = current_time
             if not looked_at:
-                track.current_time = current_time
                 continue
             track.misses += 1
             track.consecutive_hits = 0
-            track.current_time = current_time
+            self._record_look(track, False)
 
             if track.status == TrackStatus.CONFIRMED:
                 track.status = TrackStatus.COASTING
 
-            # Delete if too many misses (tentative tracks are dropped sooner)
-            limit = (
-                self.tentative_max_misses
-                if track.status == TrackStatus.TENTATIVE
-                else self.max_misses
-            )
-            if track.misses >= limit:
+            if track.status == TrackStatus.TENTATIVE:
+                window = self.confirm_window or self.confirm_hits
+                expired = len(track.recent) >= window and not self._confirmed(track)
+                if track.misses >= self.tentative_max_misses or (
+                    self.confirm_window is not None and expired
+                ):
+                    track.status = TrackStatus.DELETED
+            elif track.misses >= self.max_misses:
                 track.status = TrackStatus.DELETED
 
-            # Still update history with predicted position
             track.history.append(track.position)
             if len(track.history) > self.max_history:
                 track.history.pop(0)
 
-        # 5. Initiate new tracks from unassigned detections
-        for det_idx in unassigned_detections:
-            measurement = detections[det_idx]
-            self._create_track(measurement, detection_data, det_idx)
+        # 5. Initiate new tracks from plots nothing claimed
+        for det_idx, plot in enumerate(plots):
+            if det_idx not in used_plots:
+                self._create_track(plot, detection_data, det_idx)
 
         if max_coast_time_s is not None:
             for track in self.tracks.values():
@@ -324,95 +433,171 @@ class TrackManager:
 
         return list(self.tracks.values())
 
+    def _association_tiers(self, already_updated: Dict[int, int]) -> List[List[int]]:
+        established: List[int] = []
+        tentative: List[int] = []
+        single: List[int] = []
+        for track_id, track in self.tracks.items():
+            if track_id in already_updated:
+                continue
+            if track.status in (TrackStatus.CONFIRMED, TrackStatus.COASTING):
+                established.append(track_id)
+            elif track.hits >= 2:
+                tentative.append(track_id)
+            else:
+                single.append(track_id)
+        return [established, tentative, single]
+
+    def _record_look(self, track: Track, hit: bool) -> None:
+        window = self.confirm_window or self.confirm_hits
+        track.recent.append(hit)
+        while len(track.recent) > window:
+            track.recent.popleft()
+        track.quality += QUALITY_GAIN * (float(hit) - track.quality)
+
+    def _confirmed(self, track: Track) -> bool:
+        """M plots within the last N looks."""
+        return sum(track.recent) >= self.confirm_hits
+
+    # ------------------------------------------------------- association
+
+    def _gate(self, plots: Sequence[Plot]) -> Dict[int, Dict[int, float]]:
+        """
+        Plots inside each track's gate, with their association cost.
+
+        A track with a single plot has no velocity estimate yet, so it uses a
+        velocity gate |dz| <= v_max * dt + 3 sigma instead of the chi-square gate.
+        """
+        gates: Dict[int, Dict[int, float]] = {}
+        for track_id, track in self.tracks.items():
+            if track.status == TrackStatus.DELETED:
+                continue
+            gated: Dict[int, float] = {}
+            if track.hits == 1 and track.last_measurement is not None:
+                elapsed = max(self.current_time - track.last_update, 0.0)
+                first_sigma = np.sqrt(np.trace(track.last_covariance) / 2.0) if (
+                    track.last_covariance is not None
+                ) else self.kf.measurement_noise
+                for index, plot in enumerate(plots):
+                    sigma = np.hypot(first_sigma, np.sqrt(np.trace(plot.covariance) / 2.0))
+                    velocity_gate = self.max_target_speed_mps * elapsed + 3.0 * sigma
+                    distance = float(
+                        np.hypot(plot.x - track.last_measurement[0], plot.y - track.last_measurement[1])
+                    )
+                    if distance <= velocity_gate:
+                        # Scale to the chi-square gate so costs are comparable.
+                        gated[index] = self.gate_threshold * (distance / velocity_gate) ** 2
+            else:
+                position = track.position
+                for index, plot in enumerate(plots):
+                    if np.hypot(plot.x - position[0], plot.y - position[1]) > self.gate_distance:
+                        continue
+                    innovation, covariance = self._innovation(track.state, plot)
+                    nis = float(innovation @ np.linalg.solve(covariance, innovation))
+                    if nis <= self.gate_threshold:
+                        gated[index] = nis
+            gates[track_id] = gated
+        return gates
+
+    def _assign(
+        self,
+        plots: Sequence[Plot],
+        track_ids: List[int],
+        gates: Dict[int, Dict[int, float]],
+        excluded_plots: set,
+    ) -> Tuple[Dict[int, int], List[int], List[int]]:
+        """Global nearest-neighbour assignment (Hungarian) of plots to ``track_ids``."""
+        track_ids = [
+            tid for tid in track_ids if self.tracks[tid].status != TrackStatus.DELETED
+        ]
+        free = [i for i in range(len(plots)) if i not in excluded_plots]
+        if not free or not track_ids:
+            return {}, free, track_ids
+        column_of = {plot_index: column for column, plot_index in enumerate(free)}
+        cost = np.full((len(track_ids), len(free)), np.inf)
+        for row, track_id in enumerate(track_ids):
+            for plot_index, value in gates.get(track_id, {}).items():
+                if plot_index in column_of:
+                    cost[row, column_of[plot_index]] = value
+
+        associations: Dict[int, int] = {}
+        if np.isfinite(cost).any():
+            rows, columns = linear_sum_assignment(np.where(np.isfinite(cost), cost, 1e12))
+            for row, column in zip(rows, columns):
+                if np.isfinite(cost[row, column]):
+                    associations[track_ids[row]] = free[int(column)]
+        assigned = set(associations.values())
+        return (
+            associations,
+            [i for i in free if i not in assigned],
+            [tid for tid in track_ids if tid not in associations],
+        )
+
     def _associate(
         self,
-        detections: List[Tuple[float, float]],
+        detections: Sequence[Detection],
         track_ids: Optional[List[int]] = None,
     ) -> Tuple[Dict[int, int], List[int], List[int]]:
         """
-        Global nearest-neighbour association (Hungarian) with gating.
-
-        Tracks with a single detection have no velocity estimate yet, so they use
-        a velocity gate |dz| <= v_max * dt + 3 sigma instead of the chi-square gate.
+        Gate and assign ``detections`` to tracks without updating anything.
 
         Returns:
             - associations: {track_id: detection_index}
             - unassigned_detections: [detection indices]
             - unassigned_tracks: [track ids]
         """
-        if track_ids is None:
-            track_ids = list(self.tracks.keys())
-        track_ids = [
-            tid for tid in track_ids if self.tracks[tid].status != TrackStatus.DELETED
-        ]
-        if not detections or not track_ids:
-            return {}, list(range(len(detections))), track_ids
+        plots = [self._as_plot(detection) for detection in detections]
+        ids = list(self.tracks.keys()) if track_ids is None else track_ids
+        return self._assign(plots, ids, self._gate(plots), set())
 
-        cost = np.full((len(track_ids), len(detections)), np.inf)
-        for row, track_id in enumerate(track_ids):
-            track = self.tracks[track_id]
-            if track.hits == 1 and track.last_measurement is not None:
-                elapsed = max(self.current_time - track.last_update, 0.0)
-                velocity_gate = (
-                    self.max_target_speed_mps * elapsed
-                    + 3.0 * np.sqrt(2.0) * self.kf.measurement_noise
-                )
-                for col, detection in enumerate(detections):
-                    distance = float(
-                        np.linalg.norm(
-                            np.asarray(detection) - np.asarray(track.last_measurement)
-                        )
-                    )
-                    if distance <= velocity_gate:
-                        # Scale to the chi-square gate so costs are comparable.
-                        cost[row, col] = self.gate_threshold * (distance / velocity_gate) ** 2
-                continue
+    def _pda_update(
+        self, state: FilterState, gated: List[Tuple[int, Plot]]
+    ) -> Tuple[FilterState, int]:
+        """
+        Probabilistic data association over the plots in the gate.
 
-            innovation_covariance = (
-                self.kf.H @ track.state.P @ self.kf.H.T + self.kf.R
+        Each plot i is the target's with probability beta_i, proportional to
+        Pd times its likelihood over the clutter density; with beta_0,
+        proportional to 1 - Pd Pg, none is. The state becomes the mixture of
+        the updates with each plot and of the prediction, reduced to its mean
+        and covariance.
+        """
+        likelihoods = []
+        for _, plot in gated:
+            innovation, covariance = self._innovation(state, plot)
+            exponent = -0.5 * innovation @ np.linalg.solve(covariance, innovation)
+            likelihoods.append(
+                self.detection_probability
+                * np.exp(exponent)
+                / (2.0 * np.pi * np.sqrt(np.linalg.det(covariance)))
+                / max(self.clutter_density, 1e-300)
             )
-            for col, detection in enumerate(detections):
-                innovation = np.asarray(detection) - np.asarray(track.position)
-                euclidean_distance = float(np.linalg.norm(innovation))
-                if euclidean_distance > self.gate_distance:
-                    continue
-                nis = float(
-                    innovation
-                    @ np.linalg.solve(innovation_covariance, innovation)
-                )
-                if nis <= self.gate_threshold:
-                    cost[row, col] = nis
+        weights = np.array([1.0 - self.detection_probability * self.gate_probability] + likelihoods)
+        weights = weights / weights.sum()
+        best = gated[int(np.argmax(likelihoods))]
+        if isinstance(state, IMMState):
+            # The IMM carries its own mixture; it takes the likeliest plot.
+            return self._imm.update(state, np.array(best[1].position), best[1].covariance), best[0]
+        candidates = [state] + [self._update(state, plot) for _, plot in gated]
+        mean = sum(w * np.asarray(c.x) for w, c in zip(weights, candidates))
+        covariance = np.zeros((4, 4))
+        for weight, candidate in zip(weights, candidates):
+            spread = (np.asarray(candidate.x) - mean)[:, None]
+            covariance += weight * (np.asarray(candidate.P) + spread @ spread.T)
+        return KalmanState(x=np.asarray(mean), P=0.5 * (covariance + covariance.T)), best[0]
 
-        associations: Dict[int, int] = {}
-        assigned_detections = set()
-        assigned_tracks = set()
-        if np.isfinite(cost).any():
-            assignment_cost = np.where(np.isfinite(cost), cost, 1e12)
-            rows, columns = linear_sum_assignment(assignment_cost)
-            for row, col in zip(rows, columns):
-                if not np.isfinite(cost[row, col]):
-                    continue
-                track_id = track_ids[row]
-                associations[track_id] = int(col)
-                assigned_tracks.add(track_id)
-                assigned_detections.add(int(col))
-
-        unassigned_detections = [
-            i for i in range(len(detections)) if i not in assigned_detections
-        ]
-        unassigned_tracks = [tid for tid in track_ids if tid not in assigned_tracks]
-
-        return associations, unassigned_detections, unassigned_tracks
+    # --------------------------------------------------------- initiation
 
     def _create_track(
         self,
-        measurement: Tuple[float, float],
+        measurement: Detection,
         detection_data: Optional[List[Dict]],
         det_idx: int,
     ) -> Track:
-        """Create a new track from unassigned detection."""
-        state = self.kf.initialize(measurement)
-
+        """Create a new tentative track from a plot nothing claimed."""
+        plot = self._as_plot(measurement)
+        state = self.kf.initialize(plot.position)
+        state.P[:2, :2] = plot.covariance
         track = Track(
             id=self._next_id,
             state=state,
@@ -420,11 +605,13 @@ class TrackManager:
             creation_time=self.current_time,
             last_update=self.current_time,
             current_time=self.current_time,
-            last_measurement=cast(Tuple[float, float], tuple(measurement)),
+            last_measurement=plot.position,
+            last_covariance=plot.covariance,
         )
-        track.history.append(measurement)
+        track.recent.append(True)
+        track.history.append(plot.position)
+        self._update_altitude(track, plot)
 
-        # Copy classification if available
         if detection_data and det_idx < len(detection_data):
             data = detection_data[det_idx]
             if "classification" in data:
@@ -434,38 +621,57 @@ class TrackManager:
 
         self.tracks[self._next_id] = track
         self._next_id += 1
-
         return track
 
-    def _two_point_state(
-        self,
-        first: Tuple[float, float],
-        second: Tuple[float, float],
-        elapsed_s: float,
-    ) -> KalmanState:
+    def _two_point_state(self, track: Track, plot: Plot, elapsed_s: float) -> FilterState:
         """
-        State from two position measurements: velocity by differencing.
+        State from two plots: position from the second, velocity by differencing.
 
-        Per axis, with measurement variance r: P = [[r, r/T], [r/T, 2r/T^2]].
+        With plot covariances R1 and R2 and spacing T,
+        P = [[R2, R2/T], [R2/T, (R1 + R2)/T^2]].
         """
+        assert track.last_measurement is not None
         elapsed_s = max(elapsed_s, 1e-6)
-        first_arr = np.asarray(first, dtype=np.float64)
-        second_arr = np.asarray(second, dtype=np.float64)
-        velocity = (second_arr - first_arr) / elapsed_s
-        r = self.kf.measurement_noise**2
-        p_pos, p_cross, p_vel = r, r / elapsed_s, 2.0 * r / elapsed_s**2
-        covariance = np.array(
-            [
-                [p_pos, 0.0, p_cross, 0.0],
-                [0.0, p_pos, 0.0, p_cross],
-                [p_cross, 0.0, p_vel, 0.0],
-                [0.0, p_cross, 0.0, p_vel],
-            ]
+        first = np.asarray(track.last_measurement, dtype=np.float64)
+        second = np.asarray(plot.position, dtype=np.float64)
+        first_covariance = plot.covariance if track.last_covariance is None else track.last_covariance
+        velocity = (second - first) / elapsed_s
+        covariance = np.zeros((4, 4))
+        covariance[:2, :2] = plot.covariance
+        covariance[:2, 2:] = covariance[2:, :2] = plot.covariance / elapsed_s
+        covariance[2:, 2:] = (first_covariance + plot.covariance) / elapsed_s**2
+        mean = np.array([second[0], second[1], velocity[0], velocity[1]])
+        if self.filter_type == "imm":
+            return self._imm.initialize(mean, covariance)
+        return KalmanState(x=mean, P=covariance)
+
+    # ----------------------------------------------------------- altitude
+
+    def _update_altitude(self, track: Track, plot: Plot) -> None:
+        """Two-state (height, vertical speed) Kalman filter, decoupled from the plan position."""
+        if plot.altitude_m is None or plot.altitude_sigma_m is None:
+            return
+        variance = plot.altitude_sigma_m**2
+        if track.altitude_m is None or track.altitude_covariance is None:
+            track.altitude_m = float(plot.altitude_m)
+            track.vertical_speed_mps = 0.0
+            track.altitude_covariance = np.diag([variance, INITIAL_VERTICAL_SPEED_SIGMA_MPS**2])
+            track.altitude_time = self.current_time
+            return
+        dt = max(self.current_time - track.altitude_time, 0.0)
+        q = self.kf.process_noise**2
+        transition = np.array([[1.0, dt], [0.0, 1.0]])
+        predicted = transition @ np.array([track.altitude_m, track.vertical_speed_mps])
+        covariance = transition @ track.altitude_covariance @ transition.T + q * np.array(
+            [[dt**3 / 3.0, dt**2 / 2.0], [dt**2 / 2.0, dt]]
         )
-        return KalmanState(
-            x=np.array([second_arr[0], second_arr[1], velocity[0], velocity[1]]),
-            P=covariance,
-        )
+        gain = covariance[:, 0] / (covariance[0, 0] + variance)
+        updated = predicted + gain * (plot.altitude_m - predicted[0])
+        track.altitude_m, track.vertical_speed_mps = float(updated[0]), float(updated[1])
+        track.altitude_covariance = covariance - np.outer(gain, covariance[0, :])
+        track.altitude_time = self.current_time
+
+    # ------------------------------------------------------------- access
 
     def get_confirmed_tracks(self) -> List[Track]:
         """Get established tracks, including tracks currently coasting."""
@@ -481,139 +687,3 @@ class TrackManager:
         self.tracks.clear()
         self._next_id = 1
         self.current_time = 0.0
-
-
-    def set_ekf_mode(self, enabled: bool) -> None:
-        """
-        Enable/disable Extended Kalman Filter for polar measurements.
-
-        When enabled, the EKF processes [r, θ] measurements directly
-        without pre-converting to Cartesian coordinates.
-
-        Args:
-            enabled: True to use EKF, False for linear KF
-
-        Reference: Bar-Shalom (2001), Ch. 5.3
-        """
-        self.use_ekf = enabled
-        if self.use_ekf and self._ekf is None:
-            self._ekf = ExtendedKalmanFilter(
-                process_noise=self.kf.process_noise,
-                range_std=self.kf.measurement_noise,
-                angle_std=0.02,  # ~1.15°
-                snr_adapt=True,
-            )
-
-    def update_polar(
-        self,
-        polar_detections: List[Tuple[float, float]],
-        dt: float,
-        snr_values: Optional[List[float]] = None,
-    ) -> List[Track]:
-        """
-        Update tracks with polar [r, θ] detections from Pulse-Doppler engine.
-
-        Feeds raw polar measurements directly to EKF without
-        Cartesian pre-conversion.
-
-        Args:
-            polar_detections: List of (range_m, azimuth_rad)
-            dt: Time step [s]
-            snr_values: Optional SNR [dB] for each detection
-
-        Returns:
-            List of active tracks
-
-        Reference: Richards (2005), Bar-Shalom (2001)
-        """
-        if not self.use_ekf or self._ekf is None:
-            # Fallback: convert to Cartesian and use standard update
-            cartesian = [
-                (r * np.cos(theta), r * np.sin(theta)) for r, theta in polar_detections
-            ]
-            return self.update(cartesian, dt)
-
-        if dt <= 0.0:
-            raise ValueError("dt must be positive")
-        self.current_time += dt
-        current_time = self.current_time
-
-        # 1. Predict all tracks
-        for track in self.tracks.values():
-            if track.status != TrackStatus.DELETED:
-                track.state = self._ekf.predict(track.state, dt)
-
-        # 2. Convert polar to Cartesian for association only
-        cartesian_dets = [
-            (r * np.cos(theta), r * np.sin(theta)) for r, theta in polar_detections
-        ]
-
-        # 3. Data association (in Cartesian space)
-        associations, unassigned_dets, unassigned_tracks = self._associate(
-            cartesian_dets
-        )
-
-        # 4. Update associated tracks with polar measurements
-        for track_id, det_idx in associations.items():
-            track = self.tracks[track_id]
-            z_polar = polar_detections[det_idx]
-            snr = (
-                snr_values[det_idx]
-                if snr_values and det_idx < len(snr_values)
-                else 20.0
-            )
-
-            track.state = self._ekf.update(track.state, z_polar, snr_db=snr)
-            track.last_update = current_time
-            track.hits += 1
-            track.consecutive_hits += 1
-            track.misses = 0
-            track.current_time = current_time
-
-            if (
-                track.status == TrackStatus.TENTATIVE
-                and track.consecutive_hits >= self.confirm_hits
-            ) or track.status == TrackStatus.COASTING:
-                track.status = TrackStatus.CONFIRMED
-
-            track.history.append(track.position)
-            if len(track.history) > self.max_history:
-                track.history.pop(0)
-
-        # 5. Coast unassigned tracks
-        for track_id in unassigned_tracks:
-            track = self.tracks[track_id]
-            track.misses += 1
-            track.consecutive_hits = 0
-            track.current_time = current_time
-            if track.status == TrackStatus.CONFIRMED:
-                track.status = TrackStatus.COASTING
-            if track.misses >= self.max_misses:
-                track.status = TrackStatus.DELETED
-            track.history.append(track.position)
-            if len(track.history) > self.max_history:
-                track.history.pop(0)
-
-        # 6. Initiate new tracks from unassigned detections
-        for det_idx in unassigned_dets:
-            r_m, theta_rad = polar_detections[det_idx]
-            state = self._ekf.initialize_from_polar(r_m, theta_rad)
-            track = Track(
-                id=self._next_id,
-                state=state,
-                status=TrackStatus.TENTATIVE,
-                creation_time=self.current_time,
-                last_update=self.current_time,
-                current_time=self.current_time,
-            )
-            cart_pos = (r_m * np.cos(theta_rad), r_m * np.sin(theta_rad))
-            track.history.append(cart_pos)
-            self.tracks[self._next_id] = track
-            self._next_id += 1
-
-        # 7. Remove deleted tracks
-        self.tracks = {
-            tid: t for tid, t in self.tracks.items() if t.status != TrackStatus.DELETED
-        }
-
-        return list(self.tracks.values())

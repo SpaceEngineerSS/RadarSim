@@ -292,7 +292,11 @@ def _simulation(engine) -> Dict[str, Any]:
             "process_noise_mps2": float(engine.track_manager.kf.process_noise),
             "confirm_hits": int(engine.track_manager.confirm_hits),
             "max_misses": int(engine.track_manager.max_misses),
+            "filter": engine.track_manager.filter_type,
+            "association": engine.track_manager.association,
         }
+        if engine.track_manager.confirm_window is not None:
+            sim["tracker"]["confirm_window"] = int(engine.track_manager.confirm_window)
     if not engine.earth_curvature:
         sim["earth_curvature"] = False
     if engine.multipath_enabled:

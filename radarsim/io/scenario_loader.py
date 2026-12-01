@@ -34,6 +34,7 @@ import yaml
 from radarsim.io.scenario_schema import validate
 from radarsim.physics.radar_equation import noise_power_watts
 from radarsim.physics.rcs import ASPECT_PRESETS, AspectProfile
+from radarsim.tracking.tracker import ASSOCIATION_TYPES, FILTER_TYPES
 
 # Jammer ERP used when a scenario enables ECM without specifying power; matches the
 # Target default so loader-built and directly-built targets behave the same.
@@ -338,6 +339,9 @@ class ScenarioConfig:
     tracker_process_noise_mps2: float = 10.0
     tracker_confirm_hits: int = 3
     tracker_max_misses: int = 3
+    tracker_filter: str = "kalman"
+    tracker_association: str = "gnn"
+    tracker_confirm_window: Optional[int] = None
 
     def __post_init__(self) -> None:
         if self.duration_s <= 0.0 or self.update_rate_hz <= 0.0:
@@ -474,6 +478,13 @@ class ScenarioLoader:
             tracker_process_noise_mps2=float(tracker.get("process_noise_mps2", 10.0)),
             tracker_confirm_hits=int(tracker.get("confirm_hits", 3)),
             tracker_max_misses=int(tracker.get("max_misses", 3)),
+            tracker_filter=str(tracker.get("filter", "kalman")).lower(),
+            tracker_association=str(tracker.get("association", "gnn")).lower(),
+            tracker_confirm_window=(
+                int(tracker["confirm_window"])
+                if tracker.get("confirm_window") is not None
+                else None
+            ),
         )
 
     def _parse_radar(self) -> RadarConfig:
@@ -953,6 +964,20 @@ class ScenarioLoader:
             engine.track_manager.kf.process_noise = cfg.tracker_process_noise_mps2
             engine.track_manager.confirm_hits = cfg.tracker_confirm_hits
             engine.track_manager.max_misses = cfg.tracker_max_misses
+            if cfg.tracker_filter not in FILTER_TYPES:
+                raise ValueError(f"simulation.tracker.filter must be one of {FILTER_TYPES}")
+            if cfg.tracker_association not in ASSOCIATION_TYPES:
+                raise ValueError(
+                    f"simulation.tracker.association must be one of {ASSOCIATION_TYPES}"
+                )
+            window = cfg.tracker_confirm_window
+            if window is not None and window < cfg.tracker_confirm_hits:
+                raise ValueError(
+                    "simulation.tracker.confirm_window cannot be smaller than confirm_hits"
+                )
+            engine.track_manager.filter_type = cfg.tracker_filter
+            engine.track_manager.association = cfg.tracker_association
+            engine.track_manager.confirm_window = window
         if any(t.has_ecm for t in cfg.targets):
             # Scenario jammers radiate from the start, each with its own technique.
             engine.set_ecm_mode(True)

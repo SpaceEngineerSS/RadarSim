@@ -66,7 +66,10 @@ def _engine_signature(engine):
         )
     }
     tm = engine.track_manager
-    environment["tracker"] = (tm.kf.process_noise, tm.confirm_hits, tm.max_misses)
+    environment["tracker"] = (
+        tm.kf.process_noise, tm.confirm_hits, tm.max_misses, tm.filter_type, tm.association,
+        tm.confirm_window,
+    )
     terrain = engine.terrain.config if engine.terrain is not None else None
     return radar, targets, environment, terrain
 

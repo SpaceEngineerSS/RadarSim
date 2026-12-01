@@ -9,9 +9,10 @@ curve and the live picture can never disagree.
 
 import copy
 from dataclasses import dataclass
-from typing import Optional
+from typing import Optional, Sequence, Tuple
 
 import numpy as np
+from scipy.optimize import linear_sum_assignment
 
 from radarsim.physics.rcs import SwerlingModel
 
@@ -202,4 +203,103 @@ def monte_carlo_pd(
         pd_high=high,
         pd_theory=theory,
         looks_per_point=looks_per_point,
+    )
+
+
+def ospa_distance(
+    truth: Sequence[Sequence[float]],
+    estimates: Sequence[Sequence[float]],
+    cutoff_m: float = 2000.0,
+    order: float = 2.0,
+) -> float:
+    """
+    Optimal sub-pattern assignment distance between two sets of positions [m].
+
+    The points of the smaller set are paired with points of the larger one so
+    that the distances, each cut off at ``cutoff_m``, are smallest; every point
+    left without a partner counts as one cutoff. One number therefore charges
+    both the position error of the tracks and the targets missed or invented:
+
+        d = ((sum_i min(d_i, c)^p + c^p |n - m|) / max(m, n))^(1/p)
+
+    Reference:
+        Schuhmacher, D., Vo, B.-T. & Vo, B.-N., "A Consistent Metric for
+            Performance Evaluation of Multi-Object Filters", IEEE Trans. Signal
+            Processing, Vol. 56, No. 8, 2008
+    """
+    if cutoff_m <= 0.0 or order < 1.0:
+        raise ValueError("cutoff_m must be positive and order at least 1")
+    if len(truth) == 0 and len(estimates) == 0:
+        return 0.0
+    if len(truth) == 0 or len(estimates) == 0:
+        return float(cutoff_m)
+    a = np.asarray(truth, dtype=float).reshape(len(truth), -1)
+    b = np.asarray(estimates, dtype=float).reshape(len(estimates), -1)
+    distances = np.minimum(np.linalg.norm(a[:, None, :] - b[None, :, :], axis=2), cutoff_m)
+    rows, columns = linear_sum_assignment(distances**order)
+    total = float(np.sum(distances[rows, columns] ** order))
+    total += cutoff_m**order * abs(len(a) - len(b))
+    return float((total / max(len(a), len(b))) ** (1.0 / order))
+
+
+@dataclass(frozen=True)
+class TrackingAccuracy:
+    time_s: np.ndarray
+    ospa_m: np.ndarray
+    targets: np.ndarray  # targets present at each sample
+    tracks: np.ndarray  # established tracks at each sample
+    cutoff_m: float
+
+    @property
+    def mean_ospa_m(self) -> float:
+        return float(np.mean(self.ospa_m)) if len(self.ospa_m) else float("nan")
+
+
+def tracking_accuracy(
+    engine: SimulationEngine,
+    duration_s: float,
+    cutoff_m: float = 2000.0,
+    sample_period_s: Optional[float] = None,
+    progress=None,
+) -> TrackingAccuracy:
+    """
+    Run ``engine`` for ``duration_s`` and compare its established tracks with
+    the targets in plan position, once every ``sample_period_s`` (by default
+    once per antenna revolution). The engine is advanced: pass a fresh one.
+
+    A target the radar cannot yet see is still a target, so the distance starts
+    at the cutoff and falls as tracks are confirmed.
+    """
+    if duration_s <= 0.0:
+        raise ValueError("duration_s must be positive")
+    period = sample_period_s
+    if period is None:
+        period = engine.radar.revisit_period_s or 1.0
+    stride = max(1, int(round(period / engine.dt)))
+    steps = int(round(duration_s / engine.dt))
+    times, distances, n_targets, n_tracks = [], [], [], []
+    for step in range(1, steps + 1):
+        engine.step()
+        if step % stride and step != steps:
+            continue
+        truth = [
+            (float(target.position[0]), float(target.position[1]))
+            for target in engine.targets
+            if target.is_active(engine.current_time)
+        ]
+        tracks: Sequence[Tuple[float, float]] = [
+            track.position for track in engine.track_manager.get_confirmed_tracks()
+        ]
+        times.append(engine.current_time)
+        distances.append(ospa_distance(truth, tracks, cutoff_m))
+        n_targets.append(len(truth))
+        n_tracks.append(len(tracks))
+        if progress is not None:
+            progress(step, steps)
+    return TrackingAccuracy(
+        time_s=np.array(times),
+        ospa_m=np.array(distances),
+        targets=np.array(n_targets, dtype=int),
+        tracks=np.array(n_tracks, dtype=int),
+        cutoff_m=float(cutoff_m),
     )

@@ -96,6 +96,11 @@ class TrackFrame:
     misses: int
     covariance: Tuple[Tuple[float, float], Tuple[float, float]]
     history: Tuple[Vec2, ...]
+    quality: float = 0.0
+    altitude: Optional[float] = None
+    altitude_sigma: Optional[float] = None
+    vertical_speed: float = 0.0
+    turn_probability: Optional[float] = None
 
 
 @dataclass(frozen=True)
@@ -245,6 +250,11 @@ def build_frame(engine, dt: float, include_rd_map: bool = True) -> FrameState:
                 misses=int(track.misses),
                 covariance=(_vec(covariance[0]), _vec(covariance[1])),
                 history=tuple(_vec(p) for p in track.history[-30:]),
+                quality=float(getattr(track, "quality", 0.0)),
+                altitude=getattr(track, "altitude_m", None),
+                altitude_sigma=getattr(track, "altitude_sigma_m", None),
+                vertical_speed=float(getattr(track, "vertical_speed_mps", 0.0)),
+                turn_probability=getattr(track, "turn_probability", None),
             )
         )
 
