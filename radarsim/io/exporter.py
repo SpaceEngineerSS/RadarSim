@@ -127,6 +127,8 @@ def _radar(engine) -> Dict[str, Any]:
         antenna["scan_speed_deg_s"] = float(radar.scan_speed_deg_s)
     elif radar.scan_type.value == "stare":
         antenna["stare_azimuth_deg"] = float(np.degrees(radar.stare_azimuth_rad))
+    if radar.azimuth_pattern != "gaussian":
+        antenna["pattern"] = radar.azimuth_pattern
     if radar.elevation_pattern != "stacked":
         antenna["elevation_pattern"] = radar.elevation_pattern
         antenna["elevation_boresight_deg"] = float(np.degrees(radar.elevation_boresight_rad))

@@ -27,7 +27,6 @@ from radarsim.physics.dwell import (
     beam_shape_loss_db,
     binary_integration_pd,
     eclipsing_factor,
-    gaussian_pattern_gain,
     hits_per_scan,
     independent_samples,
     integration_improvement_factor,
@@ -799,7 +798,7 @@ class SimulationEngine:
             offset = wrap_to_pi(geom["azimuth_rad"] - radar.antenna_azimuth)
             if abs(offset) > 2.0 * radar.beamwidth_rad or geom["range_m"] < 100.0:
                 continue
-            two_way = gaussian_pattern_gain(offset, radar.beamwidth_rad, radar.sidelobe_level_db) ** 2
+            two_way = radar.azimuth_gain(offset) ** 2
             ranges_m.append(geom["range_m"])
             velocities_mps.append(geom["radial_velocity_mps"])
             snrs.append(max(self._thermal_snr(look) * two_way, 1e-12))
@@ -1332,9 +1331,7 @@ class SimulationEngine:
             hits = hits_per_scan(radar.beamwidth_rad, radar.prf_hz, radar.scan_rate_rad_s)
             loss_db = beam_shape_loss_db(self.effective_pulses / hits)
             return 10.0 ** (-loss_db / 10.0), loss_db
-        one_way = gaussian_pattern_gain(
-            wrap_to_pi(azimuth_rad - radar.antenna_azimuth), radar.beamwidth_rad, radar.sidelobe_level_db
-        )
+        one_way = max(radar.azimuth_gain(wrap_to_pi(azimuth_rad - radar.antenna_azimuth)), 1e-12)
         return one_way**2, -20.0 * np.log10(one_way)
 
     def _surface_reflection(self, azimuth_rad: float, range_m: float) -> Tuple[complex, float]:
@@ -1443,10 +1440,9 @@ class SimulationEngine:
         for jammer in jammers:
             d_az = wrap_to_pi(jammer["azimuth"] - beam_azimuth)
             d_el = jammer["elevation"] - beam_elevation
-            main = np.exp(
-                -4.0 * np.log(2.0) * ((d_az / radar.beamwidth_rad) ** 2 + (d_el / radar.beamwidth_el_rad) ** 2)
-            )
-            total += jammer["on_axis_watts"] * max(float(main), floor)
+            # Separable pattern: the azimuth cut times a Gaussian elevation cut.
+            elevation = np.exp(-4.0 * np.log(2.0) * (d_el / radar.beamwidth_el_rad) ** 2)
+            total += jammer["on_axis_watts"] * radar.azimuth_gain(d_az) * max(float(elevation), floor)
         return total
 
     def evaluate_look(

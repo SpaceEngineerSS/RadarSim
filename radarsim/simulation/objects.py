@@ -22,6 +22,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 import numba
 import numpy as np
 
+from radarsim.physics.constants import SPEED_OF_LIGHT
 from radarsim.physics.geometry import (
     heading_from_velocity,
     polar_from_enu,
@@ -35,6 +36,7 @@ from radarsim.physics.rcs import (
     interpolate_rcs_table,
     sphere_rcs_m2,
 )
+from radarsim.signal.antenna_pattern import PATTERN_KINDS, AntennaPattern
 
 AFFILIATIONS = ("friend", "hostile", "neutral", "unknown")
 
@@ -428,7 +430,7 @@ class Target:
             if self.rcs_table is not None:
                 mean_rcs = interpolate_rcs_table(frequency_hz, self.rcs_table)
             elif self.sphere_radius_m is not None:
-                mean_rcs = sphere_rcs_m2(self.sphere_radius_m, 299792458.0 / frequency_hz)
+                mean_rcs = sphere_rcs_m2(self.sphere_radius_m, SPEED_OF_LIGHT / frequency_hz)
         mean_rcs *= self.rcs_time_factor()
         if self.rcs_aspect is not None and radar_position is not None and self.speed > 1e-3:
             mean_rcs *= self.rcs_aspect.factor(
@@ -552,6 +554,7 @@ class Radar:
         resolve_range_ambiguity: bool = False,
         instrumented_range_m: Optional[float] = None,
         prf_stagger: Tuple[float, ...] = (),
+        azimuth_pattern: str = "gaussian",
     ):
         """
         Initialize radar.
@@ -592,6 +595,9 @@ class Radar:
                 c/(2 PRF) are reported folded into the first interval
             instrumented_range_m: Largest displayed range (default c/(2 PRF))
             prf_stagger: Relative pulse intervals of a staggered PRF, e.g. (25, 30, 27, 31)
+            azimuth_pattern: Shape of the azimuth pattern: "gaussian" (main lobe
+                with a floor at sidelobe_level_db), "uniform" (sinc^2) or "taylor"
+                (n-bar = 4 distribution designed for sidelobe_level_db)
         """
         positive_parameters = {
             "frequency_hz": frequency_hz,
@@ -663,6 +669,9 @@ class Radar:
         self.resolve_range_ambiguity = bool(resolve_range_ambiguity)
         self._instrumented_range_m = instrumented_range_m
         self.prf_stagger = tuple(float(v) for v in prf_stagger)
+        if azimuth_pattern not in PATTERN_KINDS:
+            raise ValueError(f"azimuth_pattern must be one of {PATTERN_KINDS}")
+        self.azimuth_pattern = azimuth_pattern
 
         # Kinematic state
         if velocity is None:
@@ -740,7 +749,7 @@ class Radar:
 
     @property
     def unambiguous_range_m(self) -> float:
-        return 299792458.0 / (2.0 * self.prf_hz)
+        return SPEED_OF_LIGHT / (2.0 * self.prf_hz)
 
     @property
     def instrumented_range_m(self) -> float:
@@ -757,6 +766,14 @@ class Radar:
         if self.scan_type == ScanType.SECTOR and self.scan_speed_deg_s is not None:
             return float(np.radians(self.scan_speed_deg_s))
         return 0.0
+
+    def azimuth_gain(self, offset_rad: float) -> float:
+        """One-way power gain ``offset_rad`` off the beam axis in azimuth, relative to the peak."""
+        return float(
+            AntennaPattern(
+                float(np.degrees(self.beamwidth_rad)), self.sidelobe_level_db, self.azimuth_pattern
+            ).gain(float(offset_rad))
+        )
 
     def elevation_gain(self, elevation_rad: float) -> float:
         """One-way power gain toward ``elevation_rad`` relative to the peak gain."""
@@ -853,8 +870,7 @@ class Radar:
     @property
     def wavelength(self) -> float:
         """Wavelength [m]."""
-        c = 299792458.0
-        return c / self.frequency_hz
+        return SPEED_OF_LIGHT / self.frequency_hz
 
     def to_dict(self) -> Dict[str, Any]:
         """Convert to dictionary for serialization."""
@@ -888,6 +904,7 @@ class Radar:
             "resolve_range_ambiguity": self.resolve_range_ambiguity,
             "instrumented_range_m": self.instrumented_range_m,
             "prf_stagger": list(self.prf_stagger),
+            "azimuth_pattern": self.azimuth_pattern,
         }
 
 

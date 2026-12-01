@@ -51,6 +51,7 @@ SCHEMA: Dict[str, Any] = {
             "sector_az_max_deg": None,
             "scan_speed_deg_s": None,
             "stare_azimuth_deg": None,
+            "pattern": None,
             "elevation_pattern": None,
             "elevation_boresight_deg": None,
             "elevation_min_deg": None,

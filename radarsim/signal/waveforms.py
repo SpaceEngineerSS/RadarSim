@@ -16,6 +16,8 @@ from enum import Enum
 import numba
 import numpy as np
 
+from radarsim.physics.constants import SPEED_OF_LIGHT
+
 
 class WaveformType(Enum):
     """Radar waveform types."""
@@ -305,8 +307,7 @@ class RadarWaveforms:
 
         Reference: Richards, Eq. 4.7
         """
-        c = 2.998e8  # Speed of light
-        return c / (2 * bandwidth)
+        return SPEED_OF_LIGHT / (2 * bandwidth)
 
     @staticmethod
     def velocity_resolution(

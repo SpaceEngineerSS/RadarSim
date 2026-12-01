@@ -497,39 +497,6 @@ class TestRangeDopplerMap:
             PulseDopplerProcessor(prf_hz=1000.0, pulse_width_s=1e-3)
 
 
-# ═══════════════════════════════════════════════════════════════════
-# SELF-VALIDATION (standalone runner)
-# ═══════════════════════════════════════════════════════════════════
-
-if __name__ == "__main__":
-    from radarsim.signal.antenna_pattern import validate_antenna_patterns
-    from radarsim.signal.pulse_doppler import validate_pulse_doppler
-
-    print("=" * 60)
-    print("PULSE-DOPPLER VALIDATION SUITE")
-    print("=" * 60)
-
-    pd_results = validate_pulse_doppler()
-    for name, r in pd_results.items():
-        status = "✓ PASS" if r.get("pass", False) else "✗ FAIL"
-        print(f"\n{status} | {name}")
-        for k, v in r.items():
-            if k != "pass":
-                print(f"    {k}: {v}")
-
-    print("\n" + "=" * 60)
-    print("ANTENNA PATTERN VALIDATION")
-    print("=" * 60)
-
-    ant_results = validate_antenna_patterns()
-    for name, r in ant_results.items():
-        status = "✓ PASS" if r.get("pass", False) else "✗ FAIL"
-        print(f"\n{status} | {name}")
-        for k, v in r.items():
-            if k != "pass":
-                print(f"    {k}: {v}")
-
-
 # ------------------------------------------- range window, clutter, 2-D CFAR
 
 

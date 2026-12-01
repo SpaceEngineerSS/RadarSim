@@ -467,6 +467,7 @@ def test_new_scenario_keys_survive_a_round_trip():
             "instrumented_range_km": 120,
             "position": {"x_m": 0, "y_m": 0, "z_m": 15},
             "antenna": {
+                "pattern": "taylor",
                 "elevation_pattern": "csc2",
                 "elevation_boresight_deg": 1.5,
                 "elevation_min_deg": 0.0,

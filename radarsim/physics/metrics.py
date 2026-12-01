@@ -24,6 +24,8 @@ from typing import Any, Dict, Tuple
 import numpy as np
 from scipy import optimize, special, stats
 
+from .constants import BOLTZMANN_CONSTANT, SPEED_OF_LIGHT, STANDARD_TEMPERATURE
+
 
 @dataclass
 class DetectionMetrics:
@@ -204,17 +206,13 @@ def calculate_pd_vs_range(
     """
     ranges_m = ranges_km * 1000
 
-    # Constants
-    k_boltzmann = 1.38e-23  # J/K
-    T0 = 290  # K (standard temperature)
-
     # Convert to linear
     antenna_gain = 10 ** (antenna_gain_db / 10)
     noise_figure = 10 ** (noise_figure_db / 10)
     losses = 10 ** (losses_db / 10)
 
     # Noise power
-    noise_power = k_boltzmann * T0 * bandwidth_hz * noise_figure
+    noise_power = BOLTZMANN_CONSTANT * STANDARD_TEMPERATURE * bandwidth_hz * noise_figure
 
     # Received power (radar equation)
     numerator = radar_power_w * (antenna_gain**2) * (wavelength_m**2) * rcs_m2
@@ -297,7 +295,7 @@ def calculate_max_range(
     Returns:
         Maximum range in km
     """
-    wavelength_m = 3e8 / frequency_hz
+    wavelength_m = SPEED_OF_LIGHT / frequency_hz
 
     # Binary search for max range
     r_min, r_max = 1.0, 1000.0  # km
