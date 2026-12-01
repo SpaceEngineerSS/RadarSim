@@ -9,14 +9,18 @@ Widgets opt into variants through dynamic properties, e.g.
 from .tokens import SPACE, TYPE, Palette
 
 
-def build_stylesheet(p: Palette) -> str:
+def build_stylesheet(p: Palette, arrow_path: str = "") -> str:
+    """
+    ``arrow_path`` is an image of a small downward chevron in the palette's
+    text colour, drawn at the right of combo boxes.
+    """
     r = SPACE.radius
+    arrow = f'image: url("{arrow_path}"); width: 10px; height: 10px;' if arrow_path else "image: none; width: 0;"
     return f"""
 * {{
     font-family: "{TYPE.sans}";
     font-size: {TYPE.size_body}px;
     color: {p.text};
-    outline: none;
 }}
 QMainWindow, QDialog, QWidget#Root {{ background: {p.background}; }}
 QWidget {{ background: transparent; }}
@@ -38,7 +42,6 @@ QLabel[role="caption"] {{ color: {p.text_muted}; font-size: {TYPE.size_small}px;
 QLabel[role="faint"] {{ color: {p.text_faint}; font-size: {TYPE.size_small}px; }}
 QLabel[role="value"] {{ font-family: "{TYPE.mono}"; }}
 QLabel[role="title"] {{ font-size: {TYPE.size_title}px; font-weight: 600; }}
-QLabel[role="display"] {{ font-family: "{TYPE.mono}"; font-size: {TYPE.size_display}px; }}
 QLabel[role="badge"] {{
     font-family: "{TYPE.mono}"; font-size: {TYPE.size_small}px;
     border: 1px solid {p.line_strong}; border-radius: {r}px; padding: 1px 6px;
@@ -58,6 +61,7 @@ QPushButton {{
 QPushButton:hover {{ background: {p.hover}; }}
 QPushButton:pressed {{ background: {p.line}; }}
 QPushButton:disabled {{ color: {p.text_faint}; border-color: {p.line}; }}
+QPushButton:focus {{ border-color: {p.accent}; }}
 QPushButton[variant="primary"] {{
     background: {p.accent}; border-color: {p.accent}; color: {p.accent_text}; font-weight: 600;
 }}
@@ -71,14 +75,16 @@ QToolButton {{
 QToolButton:hover {{ background: {p.hover}; }}
 QToolButton:pressed {{ background: {p.line}; }}
 QToolButton:checked {{ background: {p.raised}; border-color: {p.line_strong}; }}
+QToolButton:focus {{ border-color: {p.accent}; }}
 QToolButton[variant="segment"] {{
     border: 1px solid {p.line_strong}; border-radius: 0; padding: 4px 10px; color: {p.text_muted};
 }}
 QToolButton[variant="segment"][position="first"] {{ border-top-left-radius: {r}px; border-bottom-left-radius: {r}px; }}
 QToolButton[variant="segment"][position="last"] {{ border-top-right-radius: {r}px; border-bottom-right-radius: {r}px; }}
 QToolButton[variant="segment"]:checked {{ background: {p.hover}; color: {p.text}; border-color: {p.line_strong}; }}
+QToolButton[variant="segment"]:focus {{ border-color: {p.accent}; }}
 
-QLineEdit, QDoubleSpinBox, QSpinBox, QComboBox {{
+QLineEdit, QDoubleSpinBox, QComboBox {{
     background: {p.background};
     border: 1px solid {p.line};
     border-radius: {r}px;
@@ -86,13 +92,13 @@ QLineEdit, QDoubleSpinBox, QSpinBox, QComboBox {{
     selection-background-color: {p.accent};
     selection-color: {p.accent_text};
 }}
-QDoubleSpinBox, QSpinBox {{ font-family: "{TYPE.mono}"; }}
-QLineEdit:focus, QDoubleSpinBox:focus, QSpinBox:focus, QComboBox:focus {{ border-color: {p.accent}; }}
+QDoubleSpinBox {{ font-family: "{TYPE.mono}"; }}
+QLineEdit:focus, QDoubleSpinBox:focus, QComboBox:focus {{ border-color: {p.accent}; }}
 QLineEdit:disabled, QDoubleSpinBox:disabled, QComboBox:disabled {{ color: {p.text_faint}; }}
-QDoubleSpinBox::up-button, QDoubleSpinBox::down-button,
-QSpinBox::up-button, QSpinBox::down-button {{ width: 0; border: none; }}
+QDoubleSpinBox::up-button, QDoubleSpinBox::down-button {{ width: 0; border: none; }}
+QComboBox {{ padding-right: 20px; }}
 QComboBox::drop-down {{ border: none; width: 18px; }}
-QComboBox::down-arrow {{ image: none; width: 0; }}
+QComboBox::down-arrow {{ {arrow} }}
 QComboBox QAbstractItemView {{
     background: {p.raised}; border: 1px solid {p.line_strong};
     selection-background-color: {p.hover}; selection-color: {p.text}; padding: 2px;
@@ -105,6 +111,7 @@ QTabBar::tab {{
 }}
 QTabBar::tab:hover {{ color: {p.text}; }}
 QTabBar::tab:selected {{ color: {p.text}; border-bottom-color: {p.accent}; }}
+QTabBar::tab:focus {{ color: {p.text}; background: {p.hover}; }}
 QTabWidget::pane {{ border: none; }}
 
 QMenuBar {{ background: {p.surface}; border-bottom: 1px solid {p.line}; padding: 2px 4px; }}
@@ -117,12 +124,13 @@ QMenu::item:disabled {{ color: {p.text_faint}; }}
 QMenu::separator {{ height: 1px; background: {p.line}; margin: 4px 6px; }}
 QMenu::indicator {{ width: 12px; height: 12px; margin-left: 4px; }}
 
-QListView, QTreeView, QTableView {{
-    background: {p.surface}; border: none; alternate-background-color: {p.background};
+QTreeView, QTableView {{
+    background: {p.surface}; border: 1px solid transparent;
     selection-background-color: {p.hover}; selection-color: {p.text};
 }}
-QListView::item, QTreeView::item {{ padding: 4px 6px; border-left: 2px solid transparent; }}
-QListView::item:selected, QTreeView::item:selected {{ background: {p.hover}; border-left-color: {p.accent}; }}
+QTreeView:focus, QTableView:focus {{ border-color: {p.line_strong}; }}
+QTreeView::item {{ padding: 4px 6px; border-left: 2px solid transparent; }}
+QTreeView::item:selected {{ background: {p.hover}; border-left-color: {p.accent}; }}
 QHeaderView::section {{
     background: {p.surface}; color: {p.text_muted}; border: none; border-bottom: 1px solid {p.line};
     padding: 4px 6px; font-size: {TYPE.size_small}px;
@@ -145,15 +153,11 @@ QSlider::sub-page:horizontal {{ background: {p.accent}; }}
 QSlider::handle:horizontal {{
     width: 10px; height: 10px; margin: -4px 0; border-radius: 5px; background: {p.text};
 }}
+QSlider:focus::handle:horizontal {{ background: {p.accent}; }}
 
 QToolTip {{
     background: {p.raised}; color: {p.text}; border: 1px solid {p.line_strong}; padding: 4px 6px;
 }}
 QProgressBar {{ background: {p.background}; border: 1px solid {p.line}; border-radius: {r}px; height: 6px; text-align: center; }}
 QProgressBar::chunk {{ background: {p.accent}; }}
-QCheckBox {{ spacing: 8px; }}
-QCheckBox::indicator {{
-    width: 14px; height: 14px; border: 1px solid {p.line_strong}; border-radius: 2px; background: {p.background};
-}}
-QCheckBox::indicator:checked {{ background: {p.accent}; border-color: {p.accent}; }}
 """

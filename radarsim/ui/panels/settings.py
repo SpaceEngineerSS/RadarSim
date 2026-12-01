@@ -30,6 +30,13 @@ def engine_snapshot(engine) -> Dict[str, Any]:
         "beamwidth_el_rad": radar.beamwidth_el_rad,
         "scan_rate_rpm": radar.scan_rate_rpm,
         "scan_type": radar.scan_type.value,
+        "modulation": radar.modulation,
+        "mti_order": engine.mti_order,
+        "integration": engine.integration_mode,
+        "false_alarms": engine.false_alarms_enabled,
+        "multipath": engine.multipath_enabled,
+        "tracker_filter": engine.track_manager.filter_type,
+        "association": engine.track_manager.association,
         "pfa": engine.probability_false_alarm,
         "pulses": engine.pulses_integrated,
         "cfar": engine.cfar.cfar_type if engine.cfar else None,
@@ -64,6 +71,11 @@ class SettingsPanel(QWidget):
         self.pulse = radar.add_row(tr("Pulse width"), NumberField("µs", 0.01, 1000, 2, 1e-6, 0.1))
         self.bandwidth = radar.add_row(tr("Bandwidth"), NumberField("MHz", 0.01, 2000, 2, 1e6, 1),
                                        tr("Receiver bandwidth. τ·B > 1 means pulse compression."))
+        self.modulation = radar.add_row(
+            tr("Modulation"),
+            ChoiceBox([("LFM", "lfm"), ("Barker", "barker"), ("Frank", "frank")]),
+            tr("Coding inside the pulse. A Barker or Frank code needs τ·B equal to its number of chips."),
+        )
         self.gain = radar.add_row(tr("Antenna gain"), NumberField("dB", 0, 60, 1, step=0.5))
         self.beam_az = radar.add_row(tr("Beamwidth az"), NumberField("°", 0.1, 30, 2, np.pi / 180, 0.1))
         self.beam_el = radar.add_row(tr("Beamwidth el"), NumberField("°", 0.1, 60, 2, np.pi / 180, 0.1))
@@ -76,18 +88,39 @@ class SettingsPanel(QWidget):
             ChoiceBox([(f"{v:.0e}", v) for v in (1e-3, 1e-4, 1e-5, 1e-6, 1e-7, 1e-8)]),
         )
         self.pulses = processing.add_row(tr("Pulses integrated"), NumberField("", 1, 512, 0, step=1))
+        self.integration = processing.add_row(
+            tr("Integration"),
+            ChoiceBox([(tr("Non-coherent"), "noncoherent"), (tr("Binary (M of N)"), "binary")]),
+            tr("How the pulses of a dwell are combined before the decision."),
+        )
         self.cfar = processing.add_row(
             tr("CFAR"), ChoiceBox([(tr("Off (known noise)"), None)] + [(f"{t}-CFAR", t) for t in ("CA", "GO", "SO", "OS")]),
             tr("Adaptive threshold; its CFAR loss is applied to every look."),
         )
         self.cfar_cells = processing.add_row(tr("Reference cells"), NumberField("", 4, 128, 0, step=2))
         self.mti = processing.add_row(tr("MTI canceller"), ToggleSwitch(),
-                                      tr("Two-pulse canceller: removes slow returns and clutter."))
+                                      tr("Removes slow returns and clutter; blind at multiples of λ·PRF/2."))
+        self.mti_order = processing.add_row(
+            tr("Canceller"), ChoiceBox([(tr("Two-pulse"), 1), (tr("Three-pulse"), 2)])
+        )
         self.monopulse = processing.add_row(tr("Monopulse"), ToggleSwitch(),
                                             tr("Sum/difference angle estimate instead of fixed angle noise."))
         self.agility = processing.add_row(tr("Frequency agility"), ToggleSwitch(),
                                           tr("Forces noise jammers to spread over a 10% band."))
         self.pulse_doppler = processing.add_row(tr("Pulse-Doppler map"), ToggleSwitch())
+        self.false_alarms = processing.add_row(
+            tr("False alarms"), ToggleSwitch(),
+            tr("Noise and clutter cross the threshold at the false-alarm rate and reach the tracker."),
+        )
+        self.tracker_filter = processing.add_row(
+            tr("Track filter"),
+            ChoiceBox([("Kalman", "kalman"), ("EKF", "ekf"), ("IMM", "imm")]),
+            tr("Changing the filter starts the tracks afresh."),
+        )
+        self.association = processing.add_row(
+            tr("Association"),
+            ChoiceBox([(tr("Nearest neighbour (GNN)"), "gnn"), (tr("Probabilistic (PDA)"), "pda")]),
+        )
         layout.addWidget(processing)
 
         environment = Section(tr("Environment"))
@@ -98,6 +131,10 @@ class SettingsPanel(QWidget):
         )
         self.sea_state = environment.add_row(tr("Sea state"), NumberField("", 0, 6, 0, step=1))
         self.rain = environment.add_row(tr("Rain rate"), NumberField("mm/h", 0, 150, 1, step=1))
+        self.multipath = environment.add_row(
+            tr("Multipath"), ToggleSwitch(),
+            tr("Reflection from the surface: lobes and nulls in elevation."),
+        )
         layout.addWidget(environment)
 
         attack = Section(tr("Electronic attack"))
@@ -120,6 +157,13 @@ class SettingsPanel(QWidget):
         self.pulse.committed.connect(lambda v: c.set_radar(pulse_width_s=v))
         self.bandwidth.committed.connect(lambda v: c.set_radar(receiver_bandwidth_hz=v))
         self.gain.committed.connect(lambda v: c.set_radar(antenna_gain_db=v))
+        self.modulation.chosen.connect(lambda v: c.set_radar(modulation=v))
+        self.integration.chosen.connect(lambda v: c.set_engine(integration_mode=v))
+        self.mti_order.chosen.connect(lambda v: c.set_engine(mti_order=int(v)))
+        self.false_alarms.toggled.connect(lambda v: c.set_engine(false_alarms_enabled=v))
+        self.multipath.toggled.connect(lambda v: c.set_engine(multipath_enabled=v))
+        self.tracker_filter.chosen.connect(lambda v: c.set_tracker(filter_type=v))
+        self.association.chosen.connect(lambda v: c.set_tracker(association=v))
         self.beam_az.committed.connect(lambda v: c.set_radar(beamwidth_az_rad=v))
         self.beam_el.committed.connect(lambda v: c.set_radar(beamwidth_el_rad=v))
         self.scan.committed.connect(lambda v: c.set_radar(scan_rate_rpm=v))
@@ -153,9 +197,15 @@ class SettingsPanel(QWidget):
         for switch, key in (
             (self.mti, "mti"), (self.monopulse, "monopulse"), (self.agility, "agility"),
             (self.pulse_doppler, "pulse_doppler"), (self.clutter, "clutter"), (self.ecm, "ecm"),
+            (self.false_alarms, "false_alarms"), (self.multipath, "multipath"),
         ):
             switch.set_checked_silent(bool(values[key]))
         self.pfa.set_data_silent(values["pfa"], f"{values['pfa']:.1e}")
         self.cfar.set_data_silent(values["cfar"])
+        self.modulation.set_data_silent(values["modulation"])
+        self.integration.set_data_silent(values["integration"])
+        self.mti_order.set_data_silent(values["mti_order"])
+        self.tracker_filter.set_data_silent(values["tracker_filter"])
+        self.association.set_data_silent(values["association"])
         self.terrain.set_data_silent(values["terrain_type"])
         self.ecm_type.set_data_silent(values["ecm_type"])

@@ -22,7 +22,7 @@ from PySide6.QtWidgets import (
 from radarsim.simulation.imaging import ImagingResult, imaging_snapshot, isar_image, sar_image
 
 from ..i18n import tr
-from ..theme import SPACE, palette
+from ..theme import SPACE, palette, scope_palette
 from ..views.base import pen
 from ..widgets import NumberField, Segmented, caption
 from .analysis import _Job, _Signals, _styled_plot
@@ -31,7 +31,7 @@ DYNAMIC_RANGE_DB = 45.0
 
 
 def _colormap() -> pg.ColorMap:
-    p = palette()
+    p = scope_palette()
     return pg.ColorMap(
         [0.0, 0.4, 0.75, 1.0],
         [pg.mkColor(c) for c in (p.scope_background, "#1d3a3d", p.sweep, "#f2efe2")],
@@ -220,7 +220,7 @@ class ImagingWindow(QDialog):
         for label in self._labels:
             self.plot.removeItem(label)
         self._labels = []
-        p = palette()
+        p = scope_palette()
         true = [m for m in result.markers if m.kind == "true" and m.label]
         apparent = [m for m in result.markers if m.kind == "apparent"]
         self._true.setData([m.range_m for m in true], [m.cross_range_m for m in true])

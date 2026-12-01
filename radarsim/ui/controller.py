@@ -14,6 +14,7 @@ from typing import Callable, List, Optional, Union
 
 import numpy as np
 from PySide6.QtCore import QObject, QTimer, Signal
+from PySide6.QtGui import QUndoCommand, QUndoStack
 
 from radarsim.io.exporter import export_scenario_to_yaml, scenario_dict
 from radarsim.io.recording import (
@@ -34,11 +35,31 @@ from radarsim.simulation.frame import (
     build_frame,
 )
 
+from .i18n import tr
 from .thread_manager import SimulationThread
 
 logger = logging.getLogger(__name__)
 
 STOP_TIMEOUT_MS = 5000
+
+
+class _SceneChange(QUndoCommand):
+    """An edit of the scene, kept as the scene before it and after it."""
+
+    def __init__(self, controller: "SimulationController", before, after, text: str):
+        super().__init__(text)
+        self._controller = controller
+        self._before, self._after = before, after
+        self._applied = True  # the edit was made before the command was pushed
+
+    def redo(self) -> None:
+        if self._applied:
+            self._applied = False
+            return
+        self._controller._restore_scene(self._after)
+
+    def undo(self) -> None:
+        self._controller._restore_scene(self._before)
 
 
 class SimulationController(QObject):
@@ -68,6 +89,11 @@ class SimulationController(QObject):
         self._replay_time = 0.0
         self._resume_after_replay = False
         self._dirty = False
+        self.undo_stack = QUndoStack(self)
+        self.undo_stack.setUndoLimit(100)
+        self._change_start = None  # scene at the start of a drag
+        self._include_rd_map = True
+        self._include_range_profile = False
         self._replay_timer = QTimer(self)
         self._replay_timer.setInterval(33)
         self._replay_timer.timeout.connect(self._advance_replay)
@@ -81,7 +107,7 @@ class SimulationController(QObject):
             self._install(loader, path)
         except Exception as exc:
             logger.exception("Scenario load failed")
-            self.notice.emit(f"Could not load {Path(path).name}: {exc}", "error")
+            self.notice.emit(tr("Could not load {name}: {error}").format(name=Path(path).name, error=exc), "error")
             return False
         for warning in loader.warnings:
             self.notice.emit(warning, "warning")
@@ -96,7 +122,10 @@ class SimulationController(QObject):
         """Publish the engine's present state at once (used while paused)."""
         if self.engine is None or self._replay is not None:
             return
-        self._on_frame(self.call(lambda engine: build_frame(engine, engine.dt)))
+        profile = self._include_range_profile
+        self._on_frame(
+            self.call(lambda engine: build_frame(engine, engine.dt, include_range_profile=profile))
+        )
 
     @property
     def dirty(self) -> bool:
@@ -131,6 +160,8 @@ class SimulationController(QObject):
         self._stop_thread()
         self.engine, self.config, self.scenario_path = engine, loader.get_config(), path
         self.latest = None
+        self.undo_stack.clear()
+        self._change_start = None
         self._set_dirty(False)
         self.scenario_loaded.emit(self.config)
         self._start_thread()
@@ -141,6 +172,44 @@ class SimulationController(QObject):
         """Pause and rewind so edits change the scenario's initial state."""
         self.pause()
         self.submit(lambda engine: engine.reset())
+
+    # Every edit is one entry of the undo stack: the scene before and after it.
+
+    def _restore_scene(self, snapshot) -> None:
+        self.call(lambda engine: engine.restore_scene(snapshot))
+        self._set_dirty(True)
+        self.refresh()
+
+    def begin_change(self) -> None:
+        """Start of an edit made in many small steps (a drag): one undo entry."""
+        if self._change_start is None and self.engine is not None:
+            self._change_start = self.call(lambda engine: engine.scene_snapshot())
+
+    def end_change(self, text: str) -> None:
+        before, self._change_start = self._change_start, None
+        if before is None:
+            return
+        after = self.call(lambda engine: engine.scene_snapshot())
+        self.undo_stack.push(_SceneChange(self, before, after, text))
+        self._set_dirty(True)
+
+    def _edit(self, text: str, apply: Callable):
+        """Apply ``apply(engine)`` as one undoable edit; inside a drag it joins the drag."""
+        single = self._change_start is None
+        if single:
+            self.begin_change()
+        result = self.call(apply)
+        if single:
+            self.end_change(text)
+        self._set_dirty(True)
+        self.refresh()
+        return result
+
+    def undo(self) -> None:
+        self.undo_stack.undo()
+
+    def redo(self) -> None:
+        self.undo_stack.redo()
 
     def add_object(self, x_m: float, y_m: float) -> int:
         def apply(engine):
@@ -164,12 +233,16 @@ class SimulationController(QObject):
             engine.add_target(target)
             return target_id
 
-        target_id = self.call(apply)
-        self._set_dirty(True)
-        self.refresh()
-        return target_id
+        return self._edit(tr("Place object"), apply)
 
     def edit_object(self, target_id: int, fields: dict) -> None:
+        """
+        Change an object at t = 0. Fields (SI units): name, affiliation, rcs_m2,
+        swerling, altitude_m, speed_mps, heading_deg, turn_rate_deg_s,
+        position (x, y), velocity (vx, vy), waypoints (list of (x, y, z)),
+        load_factor_g.
+        """
+
         def apply(engine):
             import copy as _copy
 
@@ -180,8 +253,6 @@ class SimulationController(QObject):
             if target is None:
                 return
             state = target.state
-            speed = float(np.hypot(state.velocity[0], state.velocity[1]))
-            heading = float(np.arctan2(state.velocity[0], state.velocity[1]))
             if "name" in fields and fields["name"].strip():
                 target.name = fields["name"].strip()
             if "affiliation" in fields:
@@ -192,12 +263,28 @@ class SimulationController(QObject):
                 target.swerling_model = SwerlingModel(fields["swerling"])
             if "altitude_m" in fields:
                 state.position[2] = fields["altitude_m"]
+            if "position" in fields:
+                state.position[0], state.position[1] = fields["position"]
+            if "velocity" in fields:
+                state.velocity[0], state.velocity[1] = fields["velocity"]
+            speed = float(np.hypot(state.velocity[0], state.velocity[1]))
+            heading = float(np.arctan2(state.velocity[0], state.velocity[1]))
             speed = fields.get("speed_mps", speed)
             heading = np.radians(fields["heading_deg"]) if "heading_deg" in fields else heading
             state.velocity = np.array([speed * np.sin(heading), speed * np.cos(heading), state.velocity[2]])
             if "turn_rate_deg_s" in fields:
                 target.turn_rate_rad_s = np.radians(fields["turn_rate_deg_s"])
-            if target.turn_rate_rad_s != 0.0:
+                if target.turn_rate_rad_s != 0.0:
+                    target.set_waypoints(())  # a fixed turn and a route exclude each other
+            if "load_factor_g" in fields:
+                target.load_factor_g = max(float(fields["load_factor_g"]), 1.01)
+            if "waypoints" in fields:
+                target.set_waypoints(fields["waypoints"])
+                if target.waypoints:
+                    target.turn_rate_rad_s = 0.0
+            if target.waypoints and speed > 0.0:
+                target.motion_model = MotionModel.ROUTE
+            elif target.turn_rate_rad_s != 0.0:
                 target.motion_model = MotionModel.COORDINATED_TURN
             elif speed > 0.0:
                 target.motion_model = MotionModel.CONSTANT_VELOCITY
@@ -205,20 +292,18 @@ class SimulationController(QObject):
                 target.motion_model = MotionModel.STATIC
             engine._initial_target_states[target_id] = _copy.deepcopy(state)
 
-        self.submit(apply)
-        self._set_dirty(True)
+        self._edit(tr("Edit object"), apply)
+
+    def add_waypoint(self, target_id: int, x_m: float, y_m: float) -> None:
+        """Append a waypoint at the object's present height."""
+        target = self.latest.target(target_id) if self.latest is not None else None
+        if target is None:
+            return
+        points = [tuple(p) for p in target.waypoints] + [(x_m, y_m, target.altitude)]
+        self.edit_object(target_id, {"waypoints": points})
 
     def remove_object(self, target_id: int) -> None:
-        def apply(engine):
-            engine.targets = [t for t in engine.targets if t.target_id != target_id]
-            engine.state.remove_target(target_id)
-            engine._initial_target_states.pop(target_id, None)
-            for member in engine.network_engines:
-                member._last_looks.pop(target_id, None)
-                member.pending_looks.pop(target_id, None)
-
-        self.submit(apply)
-        self._set_dirty(True)
+        self._edit(tr("Delete object"), lambda engine: engine.remove_target(target_id))
 
     def export_report(self, path: str) -> bool:
         from radarsim.io.report import build_report, write_report
@@ -228,9 +313,9 @@ class SimulationController(QObject):
             report = self.call(lambda engine: build_report(engine, name))
             write_report(report, path)
         except Exception as exc:
-            self.notice.emit(f"Could not write report: {exc}", "error")
+            self.notice.emit(tr("Could not write the report: {error}").format(error=exc), "error")
             return False
-        self.notice.emit(f"Report saved to {Path(path).name}", "ok")
+        self.notice.emit(tr("Report saved to {name}").format(name=Path(path).name), "ok")
         return True
 
     @property
@@ -244,9 +329,14 @@ class SimulationController(QObject):
                 lambda engine: export_scenario_to_yaml(engine, path, name, duration_s=duration)
             )
         except Exception as exc:
-            self.notice.emit(f"Could not save scenario: {exc}", "error")
+            self.notice.emit(tr("Could not save the scenario: {error}").format(error=exc), "error")
             return False
-        self.notice.emit(f"Scenario saved to {Path(path).name}" if ok else "Could not save scenario", "ok" if ok else "error")
+        self.notice.emit(
+            tr("Scenario saved to {name}").format(name=Path(path).name)
+            if ok
+            else tr("Could not save the scenario: {error}").format(error=Path(path).name),
+            "ok" if ok else "error",
+        )
         if ok:
             self.scenario_path = path
             self._set_dirty(False)
@@ -261,6 +351,8 @@ class SimulationController(QObject):
         self.thread.error.connect(lambda message: self.notice.emit(message, "error"))
         self.thread.finished.connect(self.thread.deleteLater)
         self.thread.set_speed(self._speed)
+        self.thread.set_include_rd_map(self._include_rd_map)
+        self.thread.set_include_range_profile(self._include_range_profile)
         if self._paused:
             self.thread.pause()
         self.thread.start()
@@ -396,6 +488,20 @@ class SimulationController(QObject):
             self.notice.emit(problems[0], "warning")
             self.settings_changed.emit()
 
+    def set_tracker(self, filter_type: Optional[str] = None, association: Optional[str] = None) -> None:
+        """Change the track filter or the association rule; the tracks start afresh."""
+
+        def apply(leader):
+            for engine in leader.network_engines:
+                manager = engine.track_manager
+                if filter_type is not None:
+                    manager.filter_type = filter_type
+                if association is not None:
+                    manager.association = association
+                manager.clear()
+
+        self.submit(apply)
+
     def set_cfar(self, cfar_type: Optional[str], reference_cells: int = 16) -> None:
         from radarsim.simulation.engine import CFARConfig
 
@@ -412,8 +518,17 @@ class SimulationController(QObject):
         self.settings_changed.emit()
 
     def set_include_rd_map(self, include: bool) -> None:
+        self._include_rd_map = include
         if self.thread:
             self.thread.set_include_rd_map(include)
+
+    def set_include_range_profile(self, include: bool) -> None:
+        """Ask for the A-scope's range profile with every frame (only while it is shown)."""
+        self._include_range_profile = include
+        if self.thread:
+            self.thread.set_include_range_profile(include)
+            if include:
+                self.refresh()
 
     # --------------------------------------------------------------- recording
 
@@ -431,12 +546,12 @@ class SimulationController(QObject):
             )
         except Exception as exc:
             logger.exception("Recording could not start")
-            self.notice.emit(f"Could not start recording: {exc}", "error")
+            self.notice.emit(tr("Could not start recording: {error}").format(error=exc), "error")
             self.recording_changed.emit(False)
             return
         self._recorder = recorder
         self.recording_changed.emit(True)
-        self.notice.emit("Recording started", "info")
+        self.notice.emit(tr("Recording started"), "info")
 
     def _write_recording(self, frame: FrameState) -> None:
         assert self._recorder is not None
@@ -449,7 +564,7 @@ class SimulationController(QObject):
                 recorder.close()
             except Exception:
                 logger.exception("Recording could not be closed")
-            self.notice.emit(f"Recording stopped: {exc}", "error")
+            self.notice.emit(tr("Recording stopped: {error}").format(error=exc), "error")
             self.recording_changed.emit(False)
 
     def stop_recording(self) -> Optional[str]:
@@ -465,11 +580,11 @@ class SimulationController(QObject):
                 path = None
         except Exception as exc:
             logger.exception("Recording could not be written")
-            self.notice.emit(f"Could not save the recording: {exc}", "error")
+            self.notice.emit(tr("Could not save the recording: {error}").format(error=exc), "error")
             path = None
         self.recording_changed.emit(False)
         if path:
-            self.notice.emit(f"Recording saved: {Path(path).name}", "ok")
+            self.notice.emit(tr("Recording saved: {name}").format(name=Path(path).name), "ok")
         return path
 
     @property
@@ -486,7 +601,7 @@ class SimulationController(QObject):
                 Recording(path) if recording_version(path) >= 2 else ReplayLoader(path)
             )
         except Exception as exc:
-            self.notice.emit(f"Could not open recording: {exc}", "error")
+            self.notice.emit(tr("Could not open the recording: {error}").format(error=exc), "error")
             return False
         self.stop_recording()
         if self._replay is not None:
@@ -561,7 +676,7 @@ class SimulationController(QObject):
                 frame = _frame_from_replay(state, self._replay, self.latest)
         except Exception as exc:
             logger.exception("Replay failed")
-            self.notice.emit(f"The recording could not be played: {exc}", "error")
+            self.notice.emit(tr("The recording could not be played: {error}").format(error=exc), "error")
             self.close_replay()
             return
         self.latest = frame

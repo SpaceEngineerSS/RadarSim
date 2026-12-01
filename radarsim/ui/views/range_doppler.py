@@ -14,12 +14,12 @@ from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWi
 from radarsim.simulation.frame import FrameState
 
 from ..i18n import tr
-from ..theme import SPACE, palette
+from ..theme import SPACE, scope_palette
 from .base import ScopeView, pen
 
 
 def _colormap() -> pg.ColorMap:
-    p = palette()
+    p = scope_palette()
     stops = [0.0, 0.35, 0.7, 1.0]
     colours = [p.scope_background, "#1d3a3d", p.sweep, "#f2efe2"]
     return pg.ColorMap(stops, [pg.mkColor(c) for c in colours])
@@ -32,7 +32,7 @@ class RangeDopplerView(ScopeView):
 
     def __init__(self, parent=None):
         super().__init__(parent, axes=True)
-        p = palette()
+        p = scope_palette()
         self.plot.setLabel("bottom", tr("Range"), units="km")
         self.plot.setLabel("left", tr("Radial velocity"), units="m/s")
         self._image = pg.ImageItem()
@@ -59,6 +59,15 @@ class RangeDopplerView(ScopeView):
         box.addStretch()
         self.layout().addWidget(self._placeholder)
         self._shape = None
+        self._cursor = None
+        self.plot.scene().sigMouseMoved.connect(self._on_move)
+
+    def _on_move(self, scene_pos) -> None:
+        if self.plot.sceneBoundingRect().contains(scene_pos):
+            point = self.view_box.mapSceneToView(scene_pos)
+            self._cursor = (point.x(), point.y())
+        else:
+            self._cursor = None
 
     def render(self, frame: FrameState, extrapolate_s: float) -> None:
         rd = frame.rd_map
@@ -83,3 +92,12 @@ class RangeDopplerView(ScopeView):
                     xs += [r0, r1, np.nan]
                     ys += [sign * v, sign * v, np.nan]
         self._blind.setData(xs, ys)
+        cursor = self._cursor
+        if cursor is not None and r0 <= cursor[0] <= r1 and v0 <= cursor[1] <= v1:
+            column = int(np.argmin(np.abs(rd.range_axis_m / 1000 - cursor[0])))
+            row = int(np.argmin(np.abs(rd.velocity_axis_mps - cursor[1])))
+            self.set_readout(
+                f"RNG {cursor[0]:7.2f} km   VR {cursor[1]:+7.1f} m/s   {data[row, column]:+5.1f} dB"
+            )
+        else:
+            self.set_readout("")

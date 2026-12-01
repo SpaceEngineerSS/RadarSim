@@ -28,6 +28,8 @@ from PySide6.QtCore import QObject, QThread, Signal
 from radarsim.simulation.engine import SimulationEngine
 from radarsim.simulation.frame import build_frame
 
+from .i18n import tr
+
 logger = logging.getLogger(__name__)
 
 EngineCommand = Callable[[SimulationEngine], Any]
@@ -83,6 +85,7 @@ class SimulationWorker(QObject):
         self._speed_factor = 1.0
         self._single_steps = 0
         self.include_rd_map = True
+        self.include_range_profile = False
 
     def run(self) -> None:
         self._running = True
@@ -117,11 +120,13 @@ class SimulationWorker(QObject):
                 except Exception as exc:
                     logger.exception("Simulation step failed")
                     self._set_paused(True)
-                    self.error.emit(f"Simulation paused after an error: {exc}")
+                    self.error.emit(tr("Simulation paused after an error: {error}").format(error=exc))
                     continue
 
                 if now - last_publish >= 1.0 / PUBLISH_RATE_HZ or self._paused:
-                    frame = build_frame(self.engine, dt, include_rd_map=self.include_rd_map)
+                    frame = build_frame(
+                        self.engine, dt, self.include_rd_map, self.include_range_profile
+                    )
                     frame = replace(frame, events=tuple(events))
                     events = []
                     self.frame_ready.emit(frame)
@@ -134,7 +139,9 @@ class SimulationWorker(QObject):
 
     def publish_now(self) -> None:
         """Emit a frame of the current state (e.g. after a command while paused)."""
-        frame = build_frame(self.engine, self.engine.dt, self.include_rd_map)
+        frame = build_frame(
+            self.engine, self.engine.dt, self.include_rd_map, self.include_range_profile
+        )
         self.frame_ready.emit(replace(frame, events=()))
 
     def enqueue(self, call: _PendingCall) -> None:
@@ -246,6 +253,9 @@ class SimulationThread(QThread):
 
     def set_include_rd_map(self, include: bool) -> None:
         self._worker.include_rd_map = include
+
+    def set_include_range_profile(self, include: bool) -> None:
+        self._worker.include_range_profile = include
 
     @property
     def is_paused(self) -> bool:
