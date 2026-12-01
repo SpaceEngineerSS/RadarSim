@@ -195,8 +195,8 @@ def build_frame(engine, dt: float, include_rd_map: bool = True) -> FrameState:
         look = engine._last_looks.get(target.target_id)
         recent = pending_looks.get(target.target_id)
         looked = recent is not None
-        detected = bool(looked and recent.is_detected)
-        measured = _measured_position(radar.position, recent) if detected else None
+        detected = recent is not None and bool(recent.is_detected)
+        measured = _measured_position(radar.position, recent) if recent is not None and detected else None
         targets.append(
             TargetFrame(
                 target_id=target.target_id,
