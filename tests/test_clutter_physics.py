@@ -110,8 +110,60 @@ def test_surface_resolution_cell_uses_pulse_and_both_beamwidths():
     )
     range_extent = 299_792_458.0e-6 / 2.0 / np.cos(np.radians(5.0))
     cross_range = 40_000.0 * np.tan(np.radians(1.0))
-    expected = np.pi / 4.0 * range_extent * cross_range
-    assert area == pytest.approx(expected)
+    # Pulse-limited strip R theta x (c tau / 2) sec(psi): Skolnik 2008, Ch. 7.
+    assert area == pytest.approx(range_extent * cross_range)
+
+
+def test_beam_limited_cell_is_the_elliptical_footprint():
+    area = ClutterModel.surface_resolution_cell_area(
+        range_m=5_000.0,
+        pulse_width_s=100e-6,
+        azimuth_beamwidth_rad=np.radians(2.0),
+        elevation_beamwidth_rad=np.radians(2.0),
+        grazing_angle_rad=np.radians(60.0),
+    )
+    minor = 10_000.0 * np.tan(np.radians(1.0))
+    major = minor / np.sin(np.radians(60.0))
+    assert area == pytest.approx(np.pi / 4.0 * minor * major)
+
+
+def test_platform_motion_spread_matches_skolnik_0_6_v_theta_over_lambda():
+    wavelength, speed, beamwidth = 0.03, 250.0, np.radians(3.0)
+    sigma_v = ClutterModel.platform_motion_spread_mps(speed, beamwidth, np.radians(90.0))
+    assert 2.0 * sigma_v / wavelength == pytest.approx(0.6 * speed / wavelength * beamwidth, rel=2e-3)
+    assert ClutterModel.platform_motion_spread_mps(speed, beamwidth, 0.0) == 0.0
+
+
+def test_weibull_exceedance_is_rayleigh_at_shape_two_and_matches_samples():
+    assert ClutterModel.weibull_exceedance(13.8, 2.0) == pytest.approx(np.exp(-13.8))
+    rng = np.random.default_rng(5)
+    for shape in (0.8, 1.2, 1.6):
+        # The sampler takes the shape of the power, i.e. half the amplitude shape.
+        power = ClutterModel.ground_clutter_weibull(0.0, 1.0, shape / 2.0, 2_000_000, rng)
+        for threshold in (3.0, 8.0):
+            assert np.mean(power > threshold) == pytest.approx(
+                ClutterModel.weibull_exceedance(threshold, shape), rel=0.08
+            )
+
+
+def test_k_exceedance_matches_samples_and_tends_to_rayleigh():
+    rng = np.random.default_rng(6)
+    for nu in (0.5, 1.0, 5.0):
+        power = ClutterModel.sea_clutter_k_distribution(0.0, 1.0, size=2_000_000, rng=rng, shape_nu=nu)
+        for threshold in (3.0, 8.0):
+            assert np.mean(power > threshold) == pytest.approx(
+                ClutterModel.k_distribution_exceedance(threshold, nu), rel=0.08
+            )
+    assert ClutterModel.k_distribution_exceedance(9.0, 150.0) == pytest.approx(np.exp(-9.0), rel=0.3)
+    assert ClutterModel.k_distribution_exceedance(9.0, 0.5) > 20 * np.exp(-9.0)
+
+
+def test_sea_clutter_is_spikier_at_low_grazing_and_in_horizontal_polarisation():
+    nu = ClutterModel.sea_k_shape
+    assert nu(np.radians(0.5), 300.0, "HH") < nu(np.radians(5.0), 300.0, "HH")
+    assert nu(np.radians(1.0), 300.0, "HH") < nu(np.radians(1.0), 300.0, "VV")
+    # The empirical fit by hand: psi 1 deg, A_c 100 m, VV.
+    assert nu(np.radians(1.0), 100.0, "VV") == pytest.approx(10 ** (0.625 * 2 - 1.39))
 
 
 def test_noise_and_clutter_are_combined_as_powers():

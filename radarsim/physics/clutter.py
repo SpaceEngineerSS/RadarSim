@@ -217,7 +217,14 @@ class ClutterModel:
         elevation_beamwidth_rad: float,
         grazing_angle_rad: float,
     ) -> float:
-        """Approximate -3 dB surface area shared by range gate and antenna beam."""
+        """
+        Surface area that contributes clutter to one resolution cell [m^2].
+
+        Pulse-limited (the usual case at low grazing angles): a strip of width
+        R theta_az and depth (c tau / 2) sec(psi) (Skolnik 2008, Ch. 7). When
+        the elevation beam's footprint is the shorter of the two, the cell is the
+        beam's elliptical footprint, pi/4 times the product of its axes.
+        """
         positive = (
             range_m,
             pulse_width_s,
@@ -238,11 +245,79 @@ class ClutterModel:
             / np.sin(grazing_angle_rad)
         )
         cross_range_extent = 2.0 * range_m * np.tan(azimuth_beamwidth_rad / 2.0)
+        if ground_range_extent <= elevation_limited_extent:
+            return float(cross_range_extent * ground_range_extent)
+        return float(np.pi / 4.0 * cross_range_extent * elevation_limited_extent)
+
+    @staticmethod
+    def platform_motion_spread_mps(
+        platform_speed_mps: float, azimuth_beamwidth_rad: float, azimuth_off_velocity_rad: float
+    ) -> float:
+        """
+        Clutter velocity spread caused by the radar's own motion [m/s].
+
+        Scatterers across the beam have radial velocities v cos(alpha); over the
+        two-way Gaussian pattern, whose angular standard deviation is
+        theta_3 / (4 sqrt(ln 2)) = 0.30 theta_3, the spread is
+        sigma_v = 0.30 v theta_3 |sin(alpha)|, i.e. sigma_f = 0.6 (v / lambda)
+        theta_3 sin(alpha) (Skolnik 2001, Sec. 3.7). The mean Doppler of the
+        clutter is assumed removed (TACCAR).
+        """
+        angular_std = azimuth_beamwidth_rad / (4.0 * np.sqrt(np.log(2.0)))
+        return float(abs(platform_speed_mps * np.sin(azimuth_off_velocity_rad)) * angular_std)
+
+    @staticmethod
+    def weibull_exceedance(threshold_over_mean: float, amplitude_shape: float) -> float:
+        """
+        Probability that Weibull clutter power exceeds ``threshold_over_mean`` times
+        its mean.
+
+        ``amplitude_shape`` is the Weibull shape of the amplitude (2 = Rayleigh);
+        the power then has shape c/2 and P = exp(-(T Gamma(1 + 2/c))^(c/2))
+        (Sekine & Mao, "Weibull Radar Clutter", 1990, Ch. 2).
+        """
+        from scipy.special import gamma as gamma_func
+
+        k = amplitude_shape / 2.0
+        return float(np.exp(-((threshold_over_mean * gamma_func(1.0 + 1.0 / k)) ** k)))
+
+    @staticmethod
+    def k_distribution_exceedance(threshold_over_mean: float, shape_nu: float) -> float:
+        """
+        Probability that K-distributed clutter power exceeds ``threshold_over_mean``
+        times its mean: P = 2 (nu T)^(nu/2) K_nu(2 sqrt(nu T)) / Gamma(nu)
+        (Ward, Tough & Watts, "Sea Clutter", 2nd Ed., 2013, Ch. 6; single pulse).
+        """
+        from scipy.special import gammaln, kve
+
+        if shape_nu > 200.0:  # indistinguishable from Rayleigh clutter
+            return float(np.exp(-threshold_over_mean))
+        x = 2.0 * np.sqrt(shape_nu * threshold_over_mean)
+        log_p = (
+            np.log(2.0)
+            + 0.5 * shape_nu * np.log(shape_nu * threshold_over_mean)
+            + np.log(kve(shape_nu, x))
+            - x
+            - gammaln(shape_nu)
+        )
+        return float(min(np.exp(log_p), 1.0))
+
+    @staticmethod
+    def sea_k_shape(
+        grazing_angle_rad: float, cell_cross_range_m: float, polarization: str = "HH"
+    ) -> float:
+        """
+        Shape parameter nu of K-distributed sea clutter (smaller = spikier).
+
+        log10(nu) = (2/3) log10(psi_deg) + (5/8) log10(A_c) - k_pol, with A_c the
+        cross-range cell width [m] and k_pol = 1.39 (VV) or 2.09 (HH); swell
+        direction term omitted. Empirical fit for 0.1 deg < psi < 10 deg at
+        I band with 4.2 m range resolution (Ward, Tough & Watts 2013, Ch. 3).
+        """
+        k_pol = 1.39 if polarization.upper() == "VV" else 2.09
+        psi_deg = float(np.clip(np.degrees(grazing_angle_rad), 0.1, 10.0))
         return float(
-            np.pi
-            / 4.0
-            * cross_range_extent
-            * min(ground_range_extent, elevation_limited_extent)
+            10.0 ** ((2.0 / 3.0) * np.log10(psi_deg) + 0.625 * np.log10(max(cell_cross_range_m, 1.0)) - k_pol)
         )
 
     @staticmethod
@@ -302,9 +377,13 @@ class ClutterModel:
         sea_state: int = 3,
         size: int = 1,
         rng: Optional[np.random.Generator] = None,
+        shape_nu: Optional[float] = None,
     ) -> np.ndarray:
         """
         Generate K-distributed sea clutter RCS values.
+
+        ``shape_nu`` sets the texture shape (see ``sea_k_shape``); without it a
+        coarse value 10 - sea_state is used.
 
         Args:
             sigma0_db: Backscatter coefficient [dB]
@@ -322,8 +401,7 @@ class ClutterModel:
         sigma0_linear = 10 ** (sigma0_db / 10)
         mean_rcs = sigma0_linear * cell_area_m2
 
-        # Shape parameter depends on sea state (higher state = spikier clutter)
-        shape_nu = max(0.5, 10.0 - sea_state)
+        shape_nu = float(shape_nu) if shape_nu is not None else max(0.5, 10.0 - sea_state)
 
         if rng is None:
             rng = np.random.default_rng()
