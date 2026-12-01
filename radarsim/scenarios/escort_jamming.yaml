@@ -1,15 +1,15 @@
-# F-16 vs SA-6 Air Defence
+# Escort jamming
 #
-# Two F-16s ingress from the West against an S-band search radar. Alpha carries
-# a barrage noise jammer, launches an ADM-160 MALD decoy at t = 30 s and drops a
-# chaff cloud at t = 60 s; both are released from Alpha's position at that time.
-# The radar uses a 16-cell CA-CFAR, whose CFAR loss is applied to every look.
+# Two fighters come in from the West against an S-band search radar. Alpha
+# carries a barrage noise jammer, releases a decoy at t = 30 s and a chaff
+# cloud at t = 60 s, both from where it is at that time. Bravo flies without a
+# jammer. The radar uses a 16-cell CA-CFAR, whose loss is applied to every look.
 #
 # Coordinates: ENU (x East, y North, z Up), metres.
 
 scenario:
-  name: "F-16 vs SA-6 Air Defense"
-  description: "Fighters with noise jamming, a MALD decoy and chaff against an S-band search radar"
+  name: "Escort Jamming"
+  description: "Fighters with noise jamming, a decoy and chaff against an S-band search radar"
   duration_seconds: 180
   update_rate_hz: 30
 
@@ -31,7 +31,7 @@ radar:
   position: {x_m: 0, y_m: 0, z_m: 10}
 
 targets:
-  - name: "F-16 Alpha"
+  - name: "Fighter Alpha"
     affiliation: "hostile"
     type: "fighter"
     rcs_m2: 2.0
@@ -42,7 +42,7 @@ targets:
     ecm_type: "noise_barrage"
     ecm_power_watts: 200
 
-  - name: "F-16 Bravo"
+  - name: "Fighter Bravo"
     affiliation: "hostile"
     type: "fighter"
     rcs_m2: 2.5
@@ -53,14 +53,14 @@ targets:
 
 ecm:
   decoys:
-    - name: "ADM-160 MALD"
-      deployed_by: "F-16 Alpha"
+    - name: "Decoy"
+      deployed_by: "Fighter Alpha"
       deploy_time_s: 30
       velocity: {vx_mps: 300, vy_mps: 30, vz_mps: -5}
       rcs_m2: 5.0  # augmented to mimic a fighter
   chaff_clouds:
     - name: "Chaff 1"
-      deployed_by: "F-16 Alpha"
+      deployed_by: "Fighter Alpha"
       deploy_time_s: 60
       rcs_m2: 50
       bloom_time_s: 1.0

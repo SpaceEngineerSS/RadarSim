@@ -252,3 +252,24 @@ def test_fused_track_number_outlives_a_source_track():
     assert sorted(f.fused_id for f in manager.fuse(3.0)) == [number, number + 1]
     manager.reset()
     assert manager.fused_tracks == [] and manager.fuse(4.0) == []
+
+
+@pytest.mark.parametrize("correlation", [-0.95, -0.5, 0.0, 0.5, 0.95])
+def test_covariance_intersection_never_understates_the_error_whatever_the_correlation(correlation):
+    # Two estimates with a cross-covariance the fusion is not told. The error
+    # of x = K1 x1 + K2 x2 has the covariance written out below; the stated
+    # one may not be smaller in any direction.
+    from scipy.linalg import sqrtm
+
+    from radarsim.simulation.network_manager import CovarianceIntersection
+
+    p1 = np.array([[900.0, 200.0], [200.0, 250000.0]])  # good in x, poor in y
+    p2 = np.array([[160000.0, -300.0], [-300.0, 400.0]])  # the other way round
+    cross = correlation * np.real(sqrtm(p1)) @ np.real(sqrtm(p2))
+    _, stated, omega = CovarianceIntersection.fuse_two(np.zeros(2), p1, np.zeros(2), p2)
+    k1 = omega * stated @ np.linalg.inv(p1)
+    k2 = (1.0 - omega) * stated @ np.linalg.inv(p2)
+    actual = k1 @ p1 @ k1.T + k2 @ p2 @ k2.T + k1 @ cross @ k2.T + k2 @ cross.T @ k1.T
+    assert np.linalg.eigvalsh(stated - actual).min() >= -1e-6 * np.trace(stated)
+    # Complementary geometry: the fused estimate is better than either source.
+    assert np.trace(stated) < min(np.trace(p1), np.trace(p2))

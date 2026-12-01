@@ -3,7 +3,7 @@
 # A ground radar sits 30 m above the terrain. A ridge of 2.5-3 km about 75 km
 # to the North-East (terrain preset "ambush") hides a low-flying aircraft that
 # runs West behind it at 1500 m; the radar first sees it when it clears the
-# northern end of the ridge, roughly 2.5 minutes in, where MTI lifts it out of
+# northern end of the ridge, 2 min 20 s in, where the canceller lifts it out of
 # the mountain clutter. A high-altitude aircraft to the East is visible
 # throughout and serves as a reference.
 #
@@ -64,6 +64,6 @@ simulation:
   pfa: 1.0e-6
   pulses_integrated: 8
   # Without MTI the mountain clutter (~28 dB) buries the low flyer once it
-  # clears the ridge; switch MTI off from the Advanced menu to see it.
+  # clears the ridge; switch the MTI canceller off in the settings panel to see it.
   mti:
     enabled: true

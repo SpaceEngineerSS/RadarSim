@@ -127,25 +127,24 @@ def range_doppler() -> None:
 
 
 def detection_timeline() -> None:
-    names = ("naval_battlegroup", "mountain_ambush", "f16_vs_sa6")
-    fig, axes = plt.subplots(len(names), 1, figsize=(6.4, 5.2), sharex=False)
-    for ax, name in zip(axes, names):
+    runs = {"naval_battlegroup": 120.0, "mountain_ambush": 180.0, "escort_jamming": 180.0}
+    fig, axes = plt.subplots(len(runs), 1, figsize=(6.4, 5.2), sharex=False)
+    for ax, (name, duration) in zip(axes, runs.items()):
         engine = ScenarioLoader(str(next(p for p in builtin_scenarios() if p.stem == name))).create_simulation_engine()
         engine.seed = 5
-        engine.rng = np.random.default_rng(5)
-        log = engine.run(120.0)
+        log = engine.run(duration)
         targets = {t.target_id: t.name for t in engine.targets}
         for row, (target_id, label) in enumerate(targets.items()):
             looks = [r for r in log.detection_history if r.target_id == target_id]
             hit = [r.time for r in looks if r.is_detected]
             miss = [r.time for r in looks if not r.is_detected]
             ax.plot(miss, [row] * len(miss), "|", color=GRID, ms=8)
-            ax.plot(hit, [row] * len(hit), "|", color=ACCENT if "Chaff" in label or "MALD" in label else INK, ms=8)
+            ax.plot(hit, [row] * len(hit), "|", color=ACCENT if "Chaff" in label or "Decoy" in label else INK, ms=8)
         ax.set_yticks(range(len(targets)), list(targets.values()), fontsize=8)
         ax.set_title(name.replace("_", " "), fontsize=9.5)
         ax.grid(axis="y", visible=False)
-        ax.set_xlim(0, 120)
-    axes[-1].set_xlabel("Simulated time [s]  (black: detection, grey: look without detection)")
+        ax.set_xlim(0, duration)
+    axes[-1].set_xlabel("Simulated time [s]  (grey: look without detection; amber: chaff or decoy)")
     save(fig, "detection_timeline")
 
 

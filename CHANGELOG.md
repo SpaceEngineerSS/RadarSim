@@ -126,7 +126,7 @@ codes) are either connected or gone. Results differ from 4.0 for most scenarios;
 2. Replace `mti.threshold_mps` by nothing; check the first blind speed
    λ·PRF/2 against your targets and add `radar.prf_stagger` if it matters.
 3. If a scenario relied on the broadside RCS weighting, add
-   `rcs_aspect: fighter` (or a table) to those targets.
+   `rcs_aspect: aircraft` (or a table) to those targets.
 4. Rename `receiver.system_temperature_k` to `antenna_temperature_k`.
 5. Code that used `AdvancedSARISAR`, `RadarWaveforms` or the recorder: see the
    list under *Breaking changes*.

@@ -61,11 +61,14 @@ markdown_extensions:
 nav:
   - Overview: index.md
   - Getting started: getting-started.md
+  - A detection range by hand: tutorial.md
   - Using RadarSim:
       - The interface: interface.md
       - Built-in scenarios: scenarios.md
       - Writing scenarios: scenario-format.md
       - Command line and Python: headless.md
+      - Output files: formats.md
+      - Troubleshooting: troubleshooting.md
   - Models:
       - Conventions: conventions.md
       - Detection: models/detection.md
@@ -73,7 +76,11 @@ nav:
       - Clutter and MTI: models/clutter.md
       - Electronic attack: models/electronic-attack.md
       - Tracking: models/tracking.md
+      - Radar networks: models/network.md
+      - Imaging: models/imaging.md
+      - What RadarSim does not do: limitations.md
   - Validation: validation.md
   - Development: development.md
   - References: references.md
+  - Citing RadarSim: citing.md
   - Changelog: changelog.md

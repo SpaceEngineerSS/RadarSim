@@ -171,25 +171,14 @@ class DetectionResult:
 @dataclass
 class FalseTarget:
     """
-    ECM-generated false target (Chaff, DRFM ghost, Decoy).
-
-    These are radar returns from countermeasures that appear as
-    additional targets on the radar display.
-
-    Attributes:
-        position: [x, y, z] position [m]
-        velocity: [vx, vy, vz] velocity [m/s]
-        rcs_m2: Radar cross section [m²]
-        ecm_type: Type of ECM (chaff, drfm, decoy)
-        parent_target_id: ID of the real target that deployed this
-        creation_time: Simulation time when created [s]
-        lifetime_s: How long the false target persists [s]
+    An echo made by a deception jammer: where it appears to be, how it appears
+    to move and how strong it is. It lives for ``lifetime_s`` unless renewed.
     """
 
     position: np.ndarray
     velocity: np.ndarray
     rcs_m2: float
-    ecm_type: str  # 'chaff', 'drfm', 'decoy', 'noise'
+    ecm_type: str  # the technique that made it; 'drfm'
     parent_target_id: int
     creation_time: float
     lifetime_s: float = 60.0
@@ -511,7 +500,7 @@ class SimulationEngine:
         # Radar parameters are accessed dynamically via self._radar_params property
         # to ensure real-time synchronization with self.radar changes.
 
-        # ECM false targets (chaff, DRFM ghosts, decoys)
+        # Echoes made by repeater jammers
         self.false_targets: List[FalseTarget] = []
         self._next_false_id = 1000  # IDs start at 1000 to distinguish from real targets
 
@@ -1097,7 +1086,7 @@ class SimulationEngine:
             active: Master switch for all jammer-equipped targets
             ecm_type: ECM_PER_TARGET ("per_target", default; legacy alias "noise")
                 to let every jammer use its own technique, or one technique
-                ('noise_barrage', 'noise_spot', 'drfm', 'chaff', 'decoy') for all
+                ('noise_barrage', 'noise_spot', 'drfm') for all
         """
         normalized_type = ecm_type.lower().replace(" ", "_")
         if normalized_type in ("noise", "scenario"):
@@ -1146,150 +1135,47 @@ class SimulationEngine:
 
     def generate_ecm_false_targets(self, parent_target: Target) -> List[FalseTarget]:
         """
-        Generate false targets based on ECM type.
+        The false echo a deception jammer on ``parent_target`` makes at this moment.
 
-        5 Distinct ECM Behaviors:
-        1. NOISE_BARRAGE: No false targets, wide sector noise (handled by UI)
-        2. NOISE_SPOT: No false targets, narrow focused noise (handled by UI)
-        3. DRFM: 1-2 ghost targets at delayed range
-        4. CHAFF: 3-5 slow-moving dipole clouds
-        5. DECOY: 1 high-RCS diverging target
-
-        Reference: Schleher, "Electronic Warfare in the Information Age"
-
-        Args:
-            parent_target: The real target deploying ECM
-
-        Returns:
-            List of FalseTarget objects (empty for noise types)
+        A DRFM repeats the radar's pulse with a delay, so its echo lies on the
+        line of sight behind the target by the range its gate pull has reached,
+        or, pulling in velocity, at the target with a shifted Doppler. Its
+        strength is the skin echo's times the jammer's gain over skin. Noise
+        jammers make no false echo.
         """
-        false_targets: List[FalseTarget] = []
-
         if not parent_target.jammer_active:
-            return false_targets
-
-        ecm_type = self.effective_ecm_type(parent_target)
-
-        # Case 1 & 2: noise types
-        # Noise Barrage and Noise Spot don't create false targets
-        # They create visual strobes only (handled by UI)
-        if "noise" in ecm_type:
-            return false_targets
-
-        # Case 3: chaff cloud
-        elif ecm_type == "chaff" or ecm_type == "chaff_cloud":
-            # CHAFF: Deploy 3-5 slow-moving dipole clouds
-            # Physics: Chaff falls slowly (wind drift ~5 m/s), RCS ~5-10 m²
-            # Key: Velocity drops to near-zero, separates from fast aircraft
-            n_clouds = int(self.rng.integers(3, 6))
-
-            for _ in range(n_clouds):
-                # Random offset from parent (within 500m sphere)
-                offset = self.rng.uniform(-300, 300, 3)
-                offset[2] = -abs(offset[2]) * 0.3  # Chaff tends to fall (z is up)
-
-                # Wind drift velocity - CRITICAL: near-zero velocity!
-                # This makes chaff appear stationary on Doppler display
-                wind_vel = np.array(
-                    [
-                        self.rng.uniform(-3, 3),  # Slow horizontal drift
-                        self.rng.uniform(-3, 3),
-                        self.rng.uniform(-1, -0.2),  # Slow falling
-                    ]
+            return []
+        if not self.effective_ecm_type(parent_target).startswith("drfm"):
+            return []
+        jammer = self._drfm_jammers.get(parent_target.target_id)
+        if jammer is None or not jammer.is_active:
+            return []
+        line_of_sight = parent_target.position - self.radar.position
+        target_range = np.linalg.norm(line_of_sight)
+        if target_range <= 0.0:
+            return []
+        radial_unit = line_of_sight / target_range
+        ghost_velocity = parent_target.velocity.copy()
+        if jammer.state == DRFMState.PULL:
+            if jammer.config.mode == "rgpo":
+                ghost_velocity = ghost_velocity + radial_unit * jammer.config.pull_rate_mps
+            else:
+                # A Doppler pull of dfd looks like a radial velocity of -dfd lambda / 2.
+                ghost_velocity = ghost_velocity - radial_unit * (
+                    jammer.pull_offset_hz * self.radar.wavelength / 2.0
                 )
-
-                false_target = FalseTarget(
-                    position=parent_target.position + offset,
-                    velocity=wind_vel,  # Near-ZERO velocity (key difference from aircraft)
-                    rcs_m2=self.rng.uniform(5.0, 12.0),  # Large blooming RCS
-                    ecm_type="chaff",
-                    parent_target_id=parent_target.target_id,
-                    creation_time=self.current_time,
-                    lifetime_s=45.0,  # Chaff disperses after ~45s
-                    false_id=self._next_false_id,
-                )
-                self._next_false_id += 1
-                false_targets.append(false_target)
-
-        # Case 4: drfm repeater with rgpo
-        elif ecm_type == "drfm" or ecm_type == "drfm_repeater":
-            jammer = self._drfm_jammers.get(parent_target.target_id)
-            if jammer is None or not jammer.is_active:
-                return false_targets
-
-            line_of_sight = parent_target.position - self.radar.position
-            target_range = np.linalg.norm(line_of_sight)
-            if target_range <= 0.0:
-                return false_targets
-            radial_unit = line_of_sight / target_range
-            range_offset = jammer.false_range_offset_m
-            ghost_position = parent_target.position + radial_unit * range_offset
-            ghost_velocity = parent_target.velocity.copy()
-            if jammer.state == DRFMState.PULL:
-                if jammer.config.mode == "rgpo":
-                    ghost_velocity = (
-                        ghost_velocity + radial_unit * jammer.config.pull_rate_mps
-                    )
-                else:
-                    # Doppler pull dfd shifts apparent radial velocity by -dfd*lambda/2.
-                    ghost_velocity = ghost_velocity - radial_unit * (
-                        jammer.pull_offset_hz * self.radar.wavelength / 2.0
-                    )
-
-            false_target = FalseTarget(
-                position=ghost_position,
-                velocity=ghost_velocity,
-                rcs_m2=parent_target.rcs_mean
-                * 10.0 ** (jammer.config.gain_over_skin_db / 10.0),
-                ecm_type="drfm",
-                parent_target_id=parent_target.target_id,
-                creation_time=self.current_time,
-                lifetime_s=max(1.1, 2.0 * self.dt),
-                false_id=self._next_false_id,
-            )
-            self._next_false_id += 1
-            false_targets.append(false_target)
-
-        # Case 5: decoy
-        elif ecm_type == "decoy":
-            # DECOY: Towed or expendable decoy (e.g., ALE-50)
-            # Physics: High-RCS target that DIVERGES from main aircraft
-            # Key: Maintains high speed but separates by ~5 degrees
-
-            # Calculate divergence direction (perpendicular + slight outward)
-            parent_dir = parent_target.velocity / (
-                np.linalg.norm(parent_target.velocity) + 1e-6
-            )
-
-            # Create perpendicular divergence vector
-            perp = np.array([-parent_dir[1], parent_dir[0], 0])
-            if np.linalg.norm(perp) < 0.1:
-                perp = np.array([1, 0, 0])
-            perp = perp / (np.linalg.norm(perp) + 1e-6)
-
-            # Diverge by ~5 degrees (sin(5°) ≈ 0.087)
-            diverge_vel = (
-                parent_target.velocity
-                + perp * np.linalg.norm(parent_target.velocity) * 0.09
-            )
-
-            # Position slightly behind and to side
-            offset = -parent_dir * 150 + perp * 50  # 150m behind, 50m to side
-
-            false_target = FalseTarget(
-                position=parent_target.position + offset,
-                velocity=diverge_vel,  # High speed but diverging path
-                rcs_m2=parent_target.rcs_mean * 2.5,  # Decoys intentionally high RCS
-                ecm_type="decoy",
-                parent_target_id=parent_target.target_id,
-                creation_time=self.current_time,
-                lifetime_s=180.0,  # Decoys persist long time
-                false_id=self._next_false_id,
-            )
-            self._next_false_id += 1
-            false_targets.append(false_target)
-
-        return false_targets
+        false_target = FalseTarget(
+            position=parent_target.position + radial_unit * jammer.false_range_offset_m,
+            velocity=ghost_velocity,
+            rcs_m2=parent_target.rcs_mean * 10.0 ** (jammer.config.gain_over_skin_db / 10.0),
+            ecm_type="drfm",
+            parent_target_id=parent_target.target_id,
+            creation_time=self.current_time,
+            lifetime_s=max(1.1, 2.0 * self.dt),
+            false_id=self._next_false_id,
+        )
+        self._next_false_id += 1
+        return [false_target]
 
     def _beam_swept(self, azimuth_rad: float) -> bool:
         """
@@ -2497,7 +2383,7 @@ class SimulationEngine:
                 ft.position,
                 ft.velocity,
                 ft.rcs_m2,
-                SwerlingModel.SWERLING_2 if ft.ecm_type == "chaff" else SwerlingModel.SWERLING_1,
+                SwerlingModel.SWERLING_1,
                 ft.false_id,
                 jammers=jammers,
             )

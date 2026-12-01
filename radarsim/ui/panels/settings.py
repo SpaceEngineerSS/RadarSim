@@ -142,8 +142,7 @@ class SettingsPanel(QWidget):
         self.ecm_type = attack.add_row(
             tr("Technique"),
             ChoiceBox([(tr("As in scenario"), "per_target"), (tr("Barrage noise"), "noise_barrage"),
-                       (tr("Spot noise"), "noise_spot"), ("DRFM", "drfm"), (tr("Chaff"), "chaff"),
-                       (tr("Decoy"), "decoy")]),
+                       (tr("Spot noise"), "noise_spot"), ("DRFM", "drfm")]),
         )
         layout.addWidget(attack)
         layout.addStretch()

@@ -95,7 +95,7 @@ def test_naval_uses_sea_clutter_and_mti_reveals_sea_skimmers():
     engine = _engine("naval_battlegroup.yaml")
     assert engine.terrain_type == "sea" and engine.sea_state == 4
     looks = _looks(engine, 30.0)
-    missile = _by_name(engine, "ASM_1_Brahmos")
+    missile = _by_name(engine, "Missile 1")
     results = looks[missile.target_id]
     # The sea-skimmer rises over the horizon first, then enters the 24 km
     # clutter horizon of the 35 m antenna.
@@ -119,9 +119,9 @@ def test_naval_uses_sea_clutter_and_mti_reveals_sea_skimmers():
 
 
 def test_f16_releases_decoy_and_chaff_from_alpha():
-    engine = _engine("f16_vs_sa6.yaml")
-    alpha = _by_name(engine, "F-16 Alpha")
-    decoy = _by_name(engine, "ADM-160 MALD")
+    engine = _engine("escort_jamming.yaml")
+    alpha = _by_name(engine, "Fighter Alpha")
+    decoy = _by_name(engine, "Decoy")
     chaff = _by_name(engine, "Chaff 1")
     assert decoy.active_from_s == 30.0 and chaff.active_from_s == 60.0
     expected = engine._initial_target_states[alpha.target_id].position + 30.0 * np.array(

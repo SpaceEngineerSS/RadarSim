@@ -61,7 +61,7 @@ def _same(a, b):
         assert a == b, (a, b)
 
 
-@pytest.mark.parametrize("scenario", ["f16_vs_sa6", "radar_network", "close_air_combat"])
+@pytest.mark.parametrize("scenario", ["escort_jamming", "radar_network", "close_air_combat"])
 def test_every_frame_comes_back_as_it_was_written(tmp_path, scenario):
     path, frames, _ = _record(tmp_path, scenario, 40.0, stride=3)
     assert recording_version(str(path)) == FORMAT_VERSION
@@ -105,7 +105,7 @@ def test_replaying_the_scenario_with_the_seed_gives_the_recorded_plots(tmp_path)
 
 
 def test_frame_at_follows_time_and_can_gather_plots_and_events(tmp_path):
-    path, frames, _ = _record(tmp_path, "f16_vs_sa6", 60.0, stride=2)
+    path, frames, _ = _record(tmp_path, "escort_jamming", 60.0, stride=2)
     recording = Recording(str(path))
     start = frames[0].time
     assert recording.frame_at(-5.0).time == frames[0].time
@@ -179,7 +179,7 @@ def test_bad_files_are_refused_with_a_reason(tmp_path):
 
 
 def test_default_path_is_made_of_the_scenario_name(tmp_path):
-    path = default_recording_path(str(tmp_path), "F-16 vs SA-6 Air Defense")
+    path = default_recording_path(str(tmp_path), "Escort Jamming")
     assert path.parent == tmp_path and path.suffix == ".h5"
-    assert path.name.startswith("f_16_vs_sa_6_air_defense_")
+    assert path.name.startswith("escort_jamming_")
     assert default_recording_path(str(tmp_path)).name.startswith("recording_")

@@ -120,7 +120,7 @@ def test_isar_refuses_what_cannot_be_imaged():
     with pytest.raises(ValueError, match="no target"):
         isar_image(inbound, 12345)
     hidden = _engine("naval_battlegroup")
-    missile = next(t for t in hidden.targets if "Brahmos" in t.name)
+    missile = next(t for t in hidden.targets if t.name == "Missile 1")
     with pytest.raises(ValueError, match="not in view"):
         isar_image(hidden, missile.target_id)
 

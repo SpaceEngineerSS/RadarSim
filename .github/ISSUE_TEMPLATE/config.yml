@@ -1,0 +1,11 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Documentation
+    url: https://spaceengineerss.github.io/RadarSim/
+    about: Installation, the interface, the scenario format and every model with its limits.
+  - name: Troubleshooting
+    url: https://spaceengineerss.github.io/RadarSim/troubleshooting/
+    about: The window does not open, nothing is detected, results differ from 4.x.
+  - name: Security
+    url: https://github.com/SpaceEngineerSS/RadarSim/security/advisories/new
+    about: Please report vulnerabilities privately.

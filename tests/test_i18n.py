@@ -85,7 +85,7 @@ def test_an_event_without_parameters_keeps_its_message(turkish):
 
 
 @pytest.mark.parametrize(
-    "scenario", ["basic_tracking", "ecm_environment", "mountain_ambush", "radar_network", "f16_vs_sa6"]
+    "scenario", ["basic_tracking", "ecm_environment", "mountain_ambush", "radar_network", "escort_jamming"]
 )
 def test_the_interface_words_an_event_as_the_engine_does(scenario):
     """In English the sentence built from an event's parameters is the engine's own message."""

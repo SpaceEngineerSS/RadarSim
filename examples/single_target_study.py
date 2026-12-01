@@ -10,7 +10,7 @@ Usage:
     python examples/single_target_study.py --frequency 35 --range 20 --swerling 3 --seed 7
 
 To run a full scenario file without the GUI use:
-    radarsim --headless f16_vs_sa6
+    radarsim --headless escort_jamming
 """
 
 import argparse

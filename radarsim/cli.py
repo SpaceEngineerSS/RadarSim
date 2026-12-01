@@ -1,7 +1,7 @@
 """
 Command-line scenario runner (no GUI).
 
-    radarsim --headless f16_vs_sa6 --duration 120 --seed 7
+    radarsim --headless escort_jamming --duration 120 --seed 7
     radarsim --headless my_scenario.yaml --out looks.csv
 
 Prints one line per object (looks, detections, empirical Pd, first detection,

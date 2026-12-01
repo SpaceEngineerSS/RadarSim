@@ -1,0 +1,20 @@
+name: Something is missing
+description: A model, a display or a tool you would use
+labels: [enhancement]
+body:
+  - type: textarea
+    id: question
+    attributes:
+      label: The question you want to answer
+      description: What would you study with it? This says more than the name of the feature.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What you have in mind
+      description: For a model, a source to build it from.
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: How you manage without it today

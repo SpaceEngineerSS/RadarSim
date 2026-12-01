@@ -32,8 +32,9 @@ OUT = Path(__file__).resolve().parents[1] / "docs" / "assets" / "screens"
 
 # name, scenario, simulated seconds before the shot, tab, selected object, drawer tab
 SHOTS = [
-    ("ppi", "f16_vs_sa6", 75, 0, "F-16 Bravo", 0),
-    ("ppi_naval", "naval_battlegroup", 30, 0, "ASM_1_Brahmos", None),
+    ("ppi", "escort_jamming", 75, 0, "Fighter Bravo", 0),
+    ("ppi_naval", "naval_battlegroup", 30, 0, "Missile 1", None),
+    ("network", "radar_network", 60, 0, None, None),
     ("bscope", "close_air_combat", 20, 1, "Bandit 1", None),
     ("rhi", "mountain_ambush", 60, 2, "Low Flyer", None),
     ("ascope", "ground_clutter_filtering", 12, 3, None, None),
@@ -72,7 +73,7 @@ def main() -> int:
             window = MainWindow(resolve_scenario(scenario))
             window.resize(1440, 900)
             window.show()
-            window.controller.call(lambda engine: setattr(engine, "rng", __import__("numpy").random.default_rng(3)))
+            window.controller.call(lambda engine: setattr(engine, "seed", 3))
             run_to(app, window, seconds)
             if select:
                 target = next(t for t in window.controller.latest.targets if t.name == select)

@@ -1,0 +1,29 @@
+name: A model disagrees with a source
+description: RadarSim gives a number that a book, a paper, a standard or a measurement contradicts
+labels: [model]
+body:
+  - type: textarea
+    id: claim
+    attributes:
+      label: What RadarSim gives
+      description: The quantity, the inputs, and the value. A few lines of Python or a scenario file and seed help most.
+    validations:
+      required: true
+  - type: textarea
+    id: source
+    attributes:
+      label: What the source gives
+      description: Author, title, year, and the value or the expression. Please copy numbers from the source itself, not from memory.
+    validations:
+      required: true
+  - type: textarea
+    id: conditions
+    attributes:
+      label: Conditions
+      description: Is the case inside the range of validity that the model page states? Any assumption that differs between the two?
+  - type: input
+    id: version
+    attributes:
+      label: RadarSim version
+    validations:
+      required: true

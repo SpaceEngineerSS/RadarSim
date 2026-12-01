@@ -1,17 +1,32 @@
-# Security policy
+# Security
 
-## Supported releases
+## Supported versions
 
-Security fixes are provided for the latest major release. Version 4.x is currently supported; older releases should be upgraded before reporting a version-specific issue.
+Fixes go into the latest release of the current major version, 5.x.
 
-## Reporting a vulnerability
+## Reporting
 
-Do not open a public issue containing an exploitable vulnerability. Use the repository’s private GitHub Security Advisory reporting channel: `Security` → `Advisories` → `Report a vulnerability`. Include affected versions, operating system, reproduction steps, impact, and a minimal proof of concept. The maintainer will acknowledge a complete report as soon as practical and coordinate disclosure after a fix is available.
+Please do not open a public issue for something exploitable. Use the private
+channel of the repository: **Security → Advisories → Report a vulnerability**.
+Say which version and operating system, how to reproduce it and what it lets an
+attacker do. I will answer as soon as I can and publish the advisory together
+with the fix.
 
-## Security boundaries
+## What RadarSim touches
 
-RadarSim does not require an account, telemetry service, remote API, or network connection at runtime. It reads local scenario and recording files and may export local files selected by the user.
+RadarSim runs locally. It has no accounts, sends no telemetry and opens no
+network connection; **Help → Documentation** opens a web page in your browser
+and that is all. It reads the scenario and recording files you open and writes
+the files you ask it to write, plus its settings and, when recording, files in
+the folder you chose.
 
-YAML uses `safe_load`, and replay metadata uses JSON parsing. These choices prevent intentional execution of serialized Python objects, but untrusted files can still consume memory or CPU. Open scenarios and HDF5 recordings only from trusted sources, keep scientific Python and PySide6 dependencies updated, and run third-party extensions in an isolated environment.
+Scenario files are parsed with YAML's safe loader or as JSON, and the JSON
+inside recordings likewise, so opening a file does not run code from it. A
+hostile file can still be very large or slow to process. HDF5 recordings are
+read with `h5py`; keep it and the other dependencies up to date, and treat
+files from unknown sources accordingly.
 
-Desktop release artifacts are built by the public GitHub Actions workflow. Verify the release tag and repository origin before running a downloaded executable.
+The desktop builds on the release page are made by the public release workflow
+of this repository and are listed with SHA-256 checksums and build provenance
+attestations. They are not signed with a Windows or Apple developer
+certificate, which is why those systems warn on first start.

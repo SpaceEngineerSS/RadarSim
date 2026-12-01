@@ -1,10 +1,14 @@
-# Drone Swarm Saturation Attack Scenario
-# RadarSim Scientific Edge Case
+# Drone swarm
 #
-# Purpose: Test radar handling of high target count with very small RCS
-# Challenge: 30 commercial drones with 0.01 m² RCS saturating detection pipeline
+# Thirty small drones (0.01 m^2) in three ranks of ten close on a C-band
+# surveillance radar from the West at 15 m/s. Each one is detected on most
+# scans; what the scenario shows is the tracker, which has to keep thirty
+# tracks apart whose drones fly 100 m from their neighbours.
 #
-# Reference: Modern counter-UAS challenges (Houthi drone swarms, etc.)
+# The beam is 470 m wide at 15 km. A real radar would not resolve the drones
+# of a rank in angle; the simulator gives every object its own echo.
+#
+# Coordinates: ENU (x East, y North, z Up), metres.
 
 scenario:
   name: "Drone Swarm Saturation"
@@ -12,11 +16,10 @@ scenario:
   duration_seconds: 180
   update_rate_hz: 30
 
-# Ground-based surveillance radar
 radar:
-  name: "Ground_Surveillance_AESA"
+  name: "Surveillance radar"
   type: "pulsed_doppler"
-  frequency_hz: 5.5e9  # C-band (optimal for small targets)
+  frequency_hz: 5.5e9  # C band
   power_watts: 50000   # 50 kW
   antenna:
     gain_db: 38
@@ -33,7 +36,6 @@ radar:
   prf_hz: 3000
   pulse_width_s: 5.0e-6
 
-# 30 Drone targets in wall formation
 targets:
   # Row 1 (Front) - 10 drones
   - name: "Drone_R1_01"
@@ -251,7 +253,6 @@ targets:
     initial_position: {x_m: -15400, y_m: 450, z_m: 200}
     velocity: {vx_mps: 15, vy_mps: 0, vz_mps: 0}
 
-# Simulation parameters
 simulation:
   enable_atmospheric_loss: true
   enable_clutter: false

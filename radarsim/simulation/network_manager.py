@@ -164,16 +164,7 @@ class RadarNode:
 
 class LatencyModel:
     """
-    Configurable delay model for tactical data link simulation.
-
-    Simulates real-world communication latency:
-        - Link-16: ~12s update cycle
-        - JTIDS:   ~1-3s update cycle
-        - Direct:  ~50-200ms
-
-    Uses a FIFO queue with time-delayed release.
-
-    Reference: MIL-STD-6016 (Link-16)
+    A link that delivers what it is given after a fixed delay, in order.
     """
 
     def __init__(self, delay_ms: float = 100.0) -> None:
@@ -229,22 +220,15 @@ class LatencyModel:
 
 class CovarianceIntersection:
     """
-    Covariance Intersection fusion algorithm.
+    Fusion of estimates whose errors may be correlated (Julier & Uhlmann 1997).
 
-    Provides CONSISTENT track fusion when cross-correlations between
-    estimates are unknown. Standard Kalman fusion assumes P_cross = 0,
-    which leads to overconfident (divergent) estimates.
+        P^-1   = w P1^-1 + (1 - w) P2^-1
+        P^-1 x = w P1^-1 x1 + (1 - w) P2^-1 x2
 
-    CI guarantees:
-        tr(P_fused) ≤ min(tr(P₁), tr(P₂))
-
-    Algorithm:
-        P_fused = (ω·P₁⁻¹ + (1-ω)·P₂⁻¹)⁻¹
-        x_fused = P_fused · (ω·P₁⁻¹·x₁ + (1-ω)·P₂⁻¹·x₂)
-
-        where ω ∈ [0, 1] minimizes tr(P_fused)
-
-    Reference: Julier & Uhlmann (1997)
+    with w in [0, 1] chosen for the smallest trace of P. Whatever the correlation
+    between the two errors, P does not understate the error of x; the price is
+    that it never claims less than the better of the two estimates would alone
+    along its best direction.
     """
 
     @staticmethod
@@ -427,24 +411,14 @@ class CovarianceIntersection:
 
 class StrobeTriangulator:
     """
-    Jammer localization via AOA (Angle of Arrival) triangulation.
+    Position of a noise jammer from the bearings several radars measure to it.
 
-    When a jammer is active, radars can measure bearing (AOA) but not
-    range. With 2+ radars, the jammer position can be estimated by
-    intersecting the bearing lines.
+    A bearing theta (clockwise from North) from a radar at (x_i, y_i) is the line
 
-    Algorithm (Least Squares):
-        For each radar i at (x_i, y_i) measuring bearing θ_i (clockwise from
-        North, ENU frame), the bearing line has direction (sin θ_i, cos θ_i):
+        cos(theta) x - sin(theta) y = cos(theta) x_i - sin(theta) y_i .
 
-        Line equation: cos(θ_i)·x - sin(θ_i)·y = x_i·cos(θ_i) - y_i·sin(θ_i)
-
-        System: A·p = b
-        Solution: p = (A^T·A)⁻¹·A^T·b
-
-    For 3+ bearings, the system is overdetermined → LS gives robust estimate.
-
-    Reference: Poisel, "EW Target Location Methods", 2012
+    Two lines cross at a point; more are solved by least squares
+    (Poisel 2012).
     """
 
     @staticmethod
@@ -650,15 +624,11 @@ class StrobeTriangulator:
 
 class TrackAssociator:
     """
-    Track-to-Track Association (T2TA) for multi-radar fusion.
+    Decides which tracks of two radars belong to the same aircraft.
 
-    Associates tracks from different radars that correspond to the
-    same physical target using Euclidean distance gating.
-
-    Args:
-        gate_distance_m: Maximum association distance [m]
-
-    Reference: Blackman (1986)
+    The distance between two tracks is the squared difference of their positions
+    normalised by the sum of their covariances; pairs inside the chi-square gate
+    (and a coarse gate in metres) are assigned so that the total is smallest.
     """
 
     def __init__(
@@ -678,16 +648,7 @@ class TrackAssociator:
         tracks_b: List[NetworkTrack],
     ) -> List[Tuple[NetworkTrack, NetworkTrack]]:
         """
-        Associate tracks between two radar nodes.
-
-        Uses greedy nearest-neighbor matching with distance gating.
-
-        Args:
-            tracks_a: Tracks from radar A
-            tracks_b: Tracks from radar B
-
-        Returns:
-            List of matched (track_a, track_b) pairs
+        Pairs (track of a, track of b) by optimal assignment inside the gate.
         """
         if not tracks_a or not tracks_b:
             return []
@@ -723,28 +684,19 @@ class TrackAssociator:
 
 class NetworkManager:
     """
-    Multi-Radar Network Manager.
+    The fusion centre of a radar network.
 
-    Orchestrates data exchange, track fusion, and jammer triangulation
-    across multiple radar systems.
+    Radars are registered with their positions and submit their tracks and
+    bearings; these arrive after the link delay. ``fuse`` brings the tracks to a
+    common time, groups those of the same aircraft and combines each group by
+    covariance intersection. ``triangulate_jammers`` crosses the bearings.
 
-    Features:
-        1. Radar node registration with geographic/Cartesian positions
-        2. Track exchange with configurable Link-16 latency
-        3. Track-to-Track Association (T2TA)
-        4. Covariance Intersection fusion
-        5. Strobe triangulation for jammer localization
-        6. Common Tactical Picture (CTP) generation
-
-    Example:
-        >>> nm = NetworkManager(link_delay_ms=100)
-        >>> nm.register_node("R1", position_xy=np.array([0, 0]))
-        >>> nm.register_node("R2", position_xy=np.array([50000, 0]))
-        >>> nm.submit_tracks("R1", [track1])
-        >>> nm.submit_tracks("R2", [track2])
-        >>> fused = nm.fuse(current_time=1.0)
-
-    Reference: Blackman (1986); Julier & Uhlmann (1997)
+        >>> network = NetworkManager(link_delay_ms=100)
+        >>> network.register_node("north", position_xy=np.array([0.0, 30e3]))
+        >>> network.register_node("south", position_xy=np.array([0.0, -30e3]))
+        >>> network.submit_tracks("north", tracks_north, current_time=1.0)
+        >>> network.submit_tracks("south", tracks_south, current_time=1.0)
+        >>> picture = network.fuse(current_time=1.2)
     """
 
     def __init__(
@@ -756,11 +708,13 @@ class NetworkManager:
         max_strobe_age_s: float = 2.0,
     ) -> None:
         """
-        Initialize network manager.
-
         Args:
-            link_delay_ms: Communication delay [ms]
-            association_gate_m: Track association gate [m]
+            link_delay_ms: Delay of the link between a radar and the fusion centre [ms]
+            association_gate_m: Coarse gate on the distance between two tracks [m]
+            process_noise_accel_mps2: Acceleration noise used to bring a track to
+                the fusion time [m/s^2]
+            association_gate_probability: Chi-square gate probability
+            max_strobe_age_s: Bearings older than this are not used [s]
         """
         self.nodes: Dict[str, RadarNode] = {}
         self.latency = LatencyModel(delay_ms=link_delay_ms)
@@ -891,13 +845,8 @@ class NetworkManager:
 
     def fuse(self, current_time: float) -> List[FusedTrack]:
         """
-        Execute fusion cycle: process delayed data, associate, fuse.
-
-        Args:
-            current_time: Current simulation time [s]
-
-        Returns:
-            List of fused tracks (Common Tactical Picture)
+        Take in what the link has delivered by ``current_time`` and return the
+        fused tracks at that time.
         """
         self._process_ready_messages(current_time)
 

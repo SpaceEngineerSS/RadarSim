@@ -1,9 +1,8 @@
 cff-version: 1.2.0
-message: "If you use this software, please cite it as below."
+message: "If you use this software, please cite it as below and give the version, the scenario and the seed."
 type: software
 title: "RadarSim: a look-by-look radar simulator"
-version: 4.0.0
-date-released: 2026-10-13
+version: 5.0.0
 url: "https://spaceengineerss.github.io/RadarSim/"
 repository-code: "https://github.com/SpaceEngineerSS/RadarSim"
 license: MIT
@@ -11,17 +10,22 @@ keywords:
   - radar
   - simulation
   - detection
-  - cfar
+  - clutter
   - electronic-warfare
   - target-tracking
+  - sensor-fusion
 authors:
-  - name: "RadarSim Contributors"
+  - family-names: "Gümüş"
+    given-names: "Mehmet"
 abstract: >-
-  RadarSim simulates surveillance and fire-control radars look by look:
-  radar-equation detection with pulse compression, Swerling targets and
-  CFAR loss, ITU-R propagation, terrain masking, land, sea and rain
-  clutter with MTI, noise and DRFM jamming, chaff and decoys, and
-  track-while-scan tracking. It includes a desktop console, a headless
-  command line, coverage and Monte Carlo analysis, and a coherent
-  pulse-Doppler and SAR processing chain. It is intended for engineering
-  studies and teaching.
+  RadarSim simulates surveillance and fire-control radars dwell by dwell:
+  the radar equation with pulse compression, the hits and losses of the
+  scan, range ambiguity, Swerling statistics, CFAR loss and false alarms;
+  the radar horizon, ITU-R gaseous and rain attenuation, multipath and
+  terrain masking; land, sea and rain clutter with MTI; noise and repeater
+  jamming, chaff and decoys; Kalman, extended and IMM tracking with
+  nearest-neighbour or probabilistic association; and networks of radars
+  that fuse tracks and locate jammers by triangulation. It has a desktop
+  interface with radar displays, a command line, analysis tools and a
+  coherent pulse-Doppler and SAR/ISAR chain. It is meant for engineering
+  study and teaching.

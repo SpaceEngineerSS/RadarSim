@@ -1,10 +1,10 @@
-# Ground Clutter Filtering
+# Ground clutter filtering
 #
 # L-band surveillance radar over mixed terrain. Three clutter sectors override
-# the default rural surface; low flyers compete with clutter that enters through
-# the elevation beam, the high flyer is clear of it. A two-pulse MTI canceller
-# and a greatest-of CFAR are active. Toggle MTI from the Advanced menu to see
-# the clutter-limited SNR change.
+# the default rural surface; the low flyers compete with clutter that enters
+# through the elevation beam, the high flyer is clear of it. A two-pulse
+# canceller and a greatest-of CFAR are on. Switch the MTI canceller off in the
+# settings panel to see the clutter take the low flyers.
 #
 # Coordinates: ENU (x East, y North, z Up); azimuth clockwise from North.
 
@@ -15,7 +15,7 @@ scenario:
   update_rate_hz: 30
 
 radar:
-  name: "AN/TPS-77 class"
+  name: "L-band surveillance radar"
   type: "pulsed"
   frequency_hz: 1.3e9
   power_watts: 500000

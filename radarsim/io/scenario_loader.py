@@ -19,7 +19,7 @@ Coordinates are ENU (x East, y North, z Up) in metres; azimuths run clockwise
 from North.
 
 Usage:
-    loader = ScenarioLoader("scenarios/f16_vs_sa6.yaml")
+    loader = ScenarioLoader("scenarios/escort_jamming.yaml")
     engine = loader.create_simulation_engine()
 """
 
@@ -72,11 +72,16 @@ def builtin_scenarios() -> List[Path]:
     )
 
 
+# Built-in scenarios that were renamed, by their old name.
+RENAMED_SCENARIOS = {"f16_vs_sa6": "escort_jamming"}
+
+
 def resolve_scenario(name_or_path: str) -> str:
-    """A path as given, or the built-in scenario with that name (``f16_vs_sa6``)."""
+    """A path as given, or the built-in scenario with that name (``escort_jamming``)."""
     if Path(name_or_path).exists():
         return name_or_path
     stem = Path(name_or_path).stem
+    stem = RENAMED_SCENARIOS.get(stem, stem)
     for path in builtin_scenarios():
         if path.stem == stem:
             return str(path)
