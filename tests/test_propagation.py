@@ -1,7 +1,7 @@
 """
 Spherical-Earth propagation: horizon, two-ray multipath, slant-path absorption.
 
-The reference results are textbook identities (Blake 1986, Ch. 6; Skolnik 2008,
+The reference results are textbook identities (Blake 1986; Skolnik 2008,
 Sec. 2.12) and limits that the general formulas must reduce to.
 """
 
@@ -31,7 +31,7 @@ PERFECT = complex(1.0, -1e12)  # perfect conductor
 
 
 def test_horizon_distance_matches_the_4_12_root_h_rule():
-    # d [km] = 4.12 sqrt(h [m]) for the 4/3 Earth (Skolnik 2001, Sec. 8.5).
+    # d [km] = 4.12 sqrt(h [m]) for the 4/3 Earth (Skolnik 2001).
     for height in (10.0, 100.0, 1000.0, 10_000.0):
         assert horizon_range_m(height) / 1000.0 == pytest.approx(4.12 * np.sqrt(height), rel=2e-3)
 
@@ -157,7 +157,7 @@ def test_zenith_attenuation_agrees_with_an_independent_integration_and_with_p676
             frequency, 0.0, np.pi / 2, 30_000.0, two_way=False, earth_radius_m=1e13
         )
         assert value == pytest.approx(zenith(frequency), rel=0.02)
-    # ITU-R P.676-13 Fig. 6: total zenith attenuation is about 0.05 dB at 10 GHz.
+    # ITU-R P.676-13: total zenith attenuation is about 0.05 dB at 10 GHz.
     assert 0.04 < slant_path_gas_attenuation_db(10.0, 0.0, np.pi / 2, 30_000.0, two_way=False) < 0.07
 
 

@@ -12,9 +12,9 @@ References:
     Julier, S. & Uhlmann, J., "A Non-divergent Estimation Algorithm in the
         Presence of Unknown Correlations", American Control Conference, 1997
     Poisel, R., "Electronic Warfare Target Location Methods", 2nd ed., Artech
-        House, 2012, Ch. 3 (triangulation)
+        House, 2012 (triangulation)
     Blackman, S., "Multiple-Target Tracking with Radar Applications", Artech
-        House, 1986, Ch. 13 (multiple sensors, ghosts in passive location)
+        House, 1986 (multiple sensors, ghosts in passive location)
 """
 
 import copy
@@ -266,7 +266,7 @@ class CovarianceIntersection:
         Returns:
             (x_fused, P_fused, omega): Fused state, covariance, optimal weight
 
-        Reference: Julier & Uhlmann (1997), Eq. 3-5
+        Reference: Julier & Uhlmann (1997)
         """
         CovarianceIntersection._validate_estimate(x1, P1)
         CovarianceIntersection._validate_estimate(x2, P2)
@@ -444,7 +444,7 @@ class StrobeTriangulator:
 
     For 3+ bearings, the system is overdetermined → LS gives robust estimate.
 
-    Reference: Poisel, "EW Target Location Methods", 2012, Ch. 3
+    Reference: Poisel, "EW Target Location Methods", 2012
     """
 
     @staticmethod
@@ -458,7 +458,7 @@ class StrobeTriangulator:
         Returns:
             ((x, y), residual_m) or None if insufficient data
 
-        Reference: Poisel (2012), Eq. 3.14
+        Reference: Poisel (2012)
         """
         if len(strobes) < 2:
             return None
@@ -510,7 +510,7 @@ class StrobeTriangulator:
         Returns:
             GDOP factor (1.0 = ideal, >5 = poor)
 
-        Reference: Blackman (1986), Ch. 8
+        Reference: Blackman (1986)
         """
         if len(radar_positions) < 2:
             return float("inf")
@@ -658,7 +658,7 @@ class TrackAssociator:
     Args:
         gate_distance_m: Maximum association distance [m]
 
-    Reference: Blackman (1986), Ch. 6
+    Reference: Blackman (1986)
     """
 
     def __init__(

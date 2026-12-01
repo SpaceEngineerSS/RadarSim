@@ -82,3 +82,23 @@ def test_every_event_template_fills_in_turkish(turkish):
 def test_an_event_without_parameters_keeps_its_message(turkish):
     event = SimEvent(0.0, EventKind.TRACK_LOST, "Track 4 lost")
     assert describe_event(event) == "Track 4 lost"
+
+
+@pytest.mark.parametrize(
+    "scenario", ["basic_tracking", "ecm_environment", "mountain_ambush", "radar_network", "f16_vs_sa6"]
+)
+def test_the_interface_words_an_event_as_the_engine_does(scenario):
+    """In English the sentence built from an event's parameters is the engine's own message."""
+    from radarsim.io.scenario_loader import ScenarioLoader, resolve_scenario
+
+    assert i18n.language() == "en"
+    engine = ScenarioLoader(resolve_scenario(scenario)).create_simulation_engine()
+    engine.seed = 2
+    for _ in range(int(round(60.0 / engine.dt))):
+        engine.step()
+    events = list(engine.event_log)
+    assert events
+    for event in events:
+        assert event.params, event
+        assert (event.kind, event.params.get("what")) in _TEMPLATES, event
+        assert describe_event(event) == event.message

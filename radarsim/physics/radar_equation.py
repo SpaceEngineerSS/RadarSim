@@ -1,12 +1,14 @@
 """
-Radar Equation Calculations with Numba JIT Optimization
+The monostatic radar equation: received power, noise power from the system
+noise temperature, signal-to-noise ratio, the range for a given SNR, and the
+Doppler shift.
 
-Core radar equation calculations for signal power, SNR, and detection range.
-All functions are optimized with Numba for high-performance computing.
+The scalar kernels are compiled with numba; the functions that take a
+``RadarParameters`` call them.
 
 References:
-    - Skolnik, "Radar Handbook", 3rd Ed., McGraw-Hill, 2008, Chapter 2
-    - IEEE Std 686-2008, "IEEE Standard Radar Definitions"
+    Skolnik, M. I. (ed.), "Radar Handbook", 3rd Ed., McGraw-Hill, 2008
+    Blake, L. V., "Radar Range-Performance Analysis", Lexington Books, 1980
 """
 
 from dataclasses import dataclass
@@ -75,9 +77,7 @@ class RadarParameters:
             self.antenna_gain_rx = self.antenna_gain_tx
 
 
-# =============================================================================
-# NUMBA JIT-COMPILED FUNCTIONS
-# =============================================================================
+# Compiled kernels
 
 
 @numba.jit(nopython=True, cache=True)
@@ -93,7 +93,7 @@ def _calculate_received_power_jit(
     atm_loss_linear: float = 1.0,
 ) -> float:
     """
-    JIT-compiled radar equation (Eq. 2.1, Skolnik 3rd Ed.)
+    Radar equation, compiled.
 
     Pr = (Pt * Gt * Gr * λ² * σ) / ((4π)³ * R⁴ * Lt * Lr * La)
 
@@ -155,7 +155,7 @@ def _calculate_noise_power_jit(
 
     The system noise temperature is the antenna temperature plus the receiver's
     own contribution, Ts = Ta + T0 (F - 1), with T0 = 290 K by the definition of
-    the noise figure F (Blake 1980, Sec. 4.1; Skolnik 2008, Sec. 2.5). For
+    the noise figure F (Blake 1980; Skolnik 2008). For
     Ta = T0 this is the familiar k T0 B F.
 
     Args:
@@ -185,7 +185,7 @@ def _calculate_doppler_shift_jit(radial_velocity: float, wavelength: float) -> f
     Returns:
         Doppler shift [Hz] (negative for a receding target)
 
-    Reference: Skolnik, Chapter 3; Richards (2005), Eq. 2.42
+    Reference: Skolnik; Richards (2005)
     """
     return -2.0 * radial_velocity / wavelength
 
@@ -257,7 +257,7 @@ def _calculate_detection_range_jit(
     loss_rx_linear: float,
 ) -> float:
     """
-    JIT-compiled maximum detection range (Eq. 2.1 rearranged)
+    Radar equation solved for range, compiled.
 
     Rmax = [(Pt * Gt * Gr * λ² * σ) / ((4π)³ * Lt * Lr * Pr_min)]^(1/4)
 
@@ -277,13 +277,11 @@ def _calculate_detection_range_jit(
     return (numerator / denominator) ** 0.25
 
 
-# =============================================================================
-# HIGH-LEVEL API FUNCTIONS
-# =============================================================================
+# Functions on RadarParameters
 
 
 def system_noise_temperature(antenna_temperature_k: float, noise_figure_db: float) -> float:
-    """Ts = Ta + T0 (F - 1) [K] (Blake 1980, Sec. 4.1)."""
+    """Ts = Ta + T0 (F - 1) [K] (Blake 1980)."""
     return antenna_temperature_k + STANDARD_TEMPERATURE * (10.0 ** (noise_figure_db / 10.0) - 1.0)
 
 
@@ -313,7 +311,7 @@ def calculate_received_power(
     Returns:
         Received power [W]
 
-    Reference: Skolnik, "Radar Handbook", 3rd Ed., Eq. 2.1
+    Reference: Skolnik, "Radar Handbook", 3rd Ed.
     """
     assert radar.antenna_gain_rx is not None  # filled in by __post_init__
     gain_tx_linear = 10 ** (radar.antenna_gain_tx / 10)
@@ -352,7 +350,7 @@ def calculate_snr(
     Returns:
         SNR [dB]
 
-    Reference: Skolnik, "Radar Handbook", 3rd Ed., Eq. 2.6
+    Reference: Skolnik, "Radar Handbook", 3rd Ed.
     """
     received_power = calculate_received_power(radar, rcs, range_m, atmospheric_loss_db)
 
@@ -382,7 +380,7 @@ def calculate_detection_range(
     Returns:
         Maximum detection range [m]
 
-    Reference: Skolnik, "Radar Handbook", 3rd Ed., Eq. 2.1
+    Reference: Skolnik, "Radar Handbook", 3rd Ed.
     """
     assert radar.antenna_gain_rx is not None  # filled in by __post_init__
     gain_tx_linear = 10 ** (radar.antenna_gain_tx / 10)
@@ -432,7 +430,7 @@ def calculate_doppler_shift(
     Returns:
         Doppler shift [Hz] (negative = target receding, positive = approaching)
 
-    Reference: Skolnik, "Radar Handbook", 3rd Ed., Chapter 3
+    Reference: Skolnik, "Radar Handbook", 3rd Ed.
     """
     if radar_pos is None:
         radar_pos = np.zeros(3)

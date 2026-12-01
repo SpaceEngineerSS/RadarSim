@@ -1,8 +1,4 @@
-"""
-RadarSim Simulation Package
-
-Headless simulation runners and batch processing tools.
-"""
+"""The engine, its objects, frames and events, analysis runs and the radar network."""
 
 from .headless_runner import HeadlessRunner, SimulationConfig, SimulationResult
 from .scenario_generator import ParameterSpace, ScenarioGenerator

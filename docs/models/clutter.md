@@ -43,7 +43,7 @@ same range.
 
 A two-pulse canceller removes returns near zero Doppler. Its improvement factor
 against clutter with a Gaussian spectrum of width \(\sigma_c = 2\sigma_v/\lambda\)
-(Skolnik 2008, eqs. 2.41–2.42) is
+(Skolnik 2008) is
 
 \[
 I_1 = 2\left(\frac{f_r}{2\pi\sigma_c}\right)^2, \qquad

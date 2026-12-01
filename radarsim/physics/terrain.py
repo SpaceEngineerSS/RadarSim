@@ -1,19 +1,10 @@
 """
-Terrain Model and Line-of-Sight Physics
+Terrain height and line of sight.
 
-Implements procedural terrain generation and line-of-sight (LOS) calculations
-for realistic radar occlusion by mountains and terrain features.
-
-Features:
-    - Procedural terrain using multi-octave noise (Perlin-like)
-    - Raymarching LOS algorithm with terrain intersection
-    - Earth curvature and refraction effects (4/3 Earth model)
-    - Terrain profile extraction for RHI scope
-
-References:
-    - Skolnik, "Radar Handbook", 3rd Ed., Chapter 2.12 (Radar Horizon)
-    - IEEE Std 686-2008: Radar Definitions
-    - ITU-R P.526: Propagation by diffraction
+Height is fractal noise of a few octaves plus Gaussian peaks placed by hand.
+Line of sight marches along the straight ray from radar to target over the
+4/3 Earth and stops where the ground is above the ray. There is no
+diffraction: a target behind a ridge is simply not seen.
 """
 
 from dataclasses import dataclass, field
@@ -24,9 +15,7 @@ import numpy as np
 
 from .constants import EARTH_RADIUS_EFFECTIVE
 
-# =============================================================================
-# PROCEDURAL TERRAIN GENERATION
-# =============================================================================
+# Procedural terrain generation
 
 
 @numba.jit(nopython=True, cache=True)
@@ -86,10 +75,8 @@ def _fractal_noise(
     seed: int = 12345,
 ) -> float:
     """
-    Multi-octave fractal noise for realistic terrain.
-
-    Combines multiple noise frequencies to create natural-looking terrain
-    with both large-scale features (mountains) and small-scale detail (ridges).
+    Sum of noise octaves: the first gives the mountains, the later ones the
+    ridges and gullies on them.
 
     Args:
         x: X coordinate
@@ -181,7 +168,7 @@ def _check_los_raycast(
     Returns:
         Tuple of (is_visible, block_range, block_x, block_y)
 
-    Reference: Skolnik, "Radar Handbook", 3rd Ed., Sec. 2.12; ITU-R P.453
+    Reference: Skolnik, "Radar Handbook", 3rd Ed.; ITU-R P.453
     """
     dx = target_x - radar_x
     dy = target_y - radar_y
@@ -219,11 +206,6 @@ def _check_los_raycast(
     return True, 0.0, 0.0, 0.0
 
 
-# =============================================================================
-# TERRAIN MAP CLASS
-# =============================================================================
-
-
 @dataclass
 class TerrainConfig:
     """
@@ -259,7 +241,7 @@ class TerrainMap:
     - Terrain profile extraction for visualization
     - Earth curvature effects
 
-    Reference: Skolnik, "Radar Handbook", 3rd Ed., Chapter 2.12
+    Reference: Skolnik, "Radar Handbook", 3rd Ed.
     """
 
     def __init__(self, config: Optional[TerrainConfig] = None) -> None:
@@ -322,7 +304,7 @@ class TerrainMap:
             - block_range_m: Distance to blocking terrain (None if visible)
             - block_position: (x, y) of blocking point (None if visible)
 
-        Reference: Skolnik, Chapter 2.12 - Radar Horizon
+        Reference: Skolnik - Radar Horizon
         """
         radar_pos = np.asarray(radar_pos, dtype=np.float64)
         target_pos = np.asarray(target_pos, dtype=np.float64)
@@ -359,43 +341,6 @@ class TerrainMap:
         else:
             return False, block_range, (block_x, block_y)
 
-    def get_terrain_profile(
-        self,
-        radar_pos: np.ndarray,
-        azimuth_rad: float,
-        max_range_m: float,
-        num_points: int = 100,
-    ) -> Tuple[np.ndarray, np.ndarray]:
-        """
-        Get terrain elevation profile along a radial from radar.
-
-        Used for RHI scope visualization.
-
-        Args:
-            radar_pos: Radar position [x, y, z] in meters
-            azimuth_rad: Azimuth angle [rad] (0 = North, clockwise)
-            max_range_m: Maximum range to sample [m]
-            num_points: Number of sample points
-
-        Returns:
-            Tuple of (ranges, elevations):
-            - ranges: Array of range values [m]
-            - elevations: Array of terrain heights [m]
-        """
-        ranges = np.linspace(0, max_range_m, num_points)
-        elevations = np.zeros(num_points)
-
-        # Direction vector
-        dx = np.sin(azimuth_rad)
-        dy = np.cos(azimuth_rad)
-
-        for i, r in enumerate(ranges):
-            x = radar_pos[0] + dx * r
-            y = radar_pos[1] + dy * r
-            elevations[i] = self.get_elevation(x, y)
-
-        return ranges, elevations
-
     def get_horizon_range(
         self, radar_altitude_m: float, target_altitude_m: float = 0.0
     ) -> float:
@@ -411,7 +356,7 @@ class TerrainMap:
         Returns:
             Maximum line-of-sight range [m]
 
-        Reference: Skolnik, Eq. 2.76
+        Reference: Skolnik
         """
         # 4/3 Earth radius for standard atmospheric refraction
         Re = EARTH_RADIUS_EFFECTIVE
@@ -422,9 +367,7 @@ class TerrainMap:
         return radar_horizon + target_horizon
 
 
-# =============================================================================
-# PRESET TERRAIN CONFIGURATIONS
-# =============================================================================
+# Preset terrain configurations
 
 
 def create_flat_terrain() -> TerrainMap:
@@ -435,9 +378,7 @@ def create_flat_terrain() -> TerrainMap:
 
 def create_mountainous_terrain(seed: int = 42) -> TerrainMap:
     """
-    Create challenging mountainous terrain.
-
-    Features 2-3 km peaks with realistic ridgelines.
+    Relief with peaks of 2 to 3 km.
     """
     config = TerrainConfig(
         seed=seed,

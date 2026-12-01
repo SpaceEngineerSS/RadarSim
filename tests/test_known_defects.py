@@ -43,9 +43,7 @@ def _write(tmp_path: Path, text: str) -> str:
     return str(path)
 
 
-# =============================================================================
 # Crashes reachable from normal settings
-# =============================================================================
 
 
 def test_rain_does_not_crash_step():
@@ -96,9 +94,7 @@ def test_replay_accepts_non_integer_target_ids(tmp_path):
         assert len(replay.metadata.target_ids) == 1
 
 
-# =============================================================================
 # Physics and convention defects
-# =============================================================================
 
 
 def test_beam_check_handles_azimuth_wrap():
@@ -187,9 +183,7 @@ def test_run_step_count_does_not_truncate():
     assert engine.current_time == pytest.approx(0.3)
 
 
-# =============================================================================
 # Scenario settings that are silently ignored
-# =============================================================================
 
 
 def test_naval_scenario_uses_sea_clutter():

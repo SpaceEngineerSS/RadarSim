@@ -9,7 +9,7 @@ Every jammer-equipped target uses its own technique from the scenario
 ## Noise jamming
 
 For a self-screening jammer of ERP \(P_j G_j\) and bandwidth \(B_j\) against a
-radar of bandwidth \(B_r\) (Schleher 1999, §4.2):
+radar of bandwidth \(B_r\) (Schleher 1999):
 
 \[
 \frac{J}{S} = \frac{P_j G_j\, 4\pi R^2\, B_r}{P_t G_t \sigma\, B_j}\cdot\frac{L_s}{L_j},

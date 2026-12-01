@@ -1,13 +1,12 @@
 """
-Electronic Countermeasures (ECM) Simulation Module
-
-Implements noise jamming, deception jamming, chaff, and decoy effects
-for realistic radar electronic warfare simulation.
+Jamming: noise power at the radar, jammer-to-signal ratio and burn-through
+range, the receiver's hard limiter, and the states of a DRFM that pulls a
+range or velocity gate off its target.
 
 References:
-    - Schleher, "Electronic Warfare in the Information Age", Artech House, 1999
-    - Skolnik, "Radar Handbook", 3rd Ed., Chapter 24
-    - Van Brunt, "Applied ECM", Vol. 1-3, EW Engineering, 1978
+    Schleher, D. C., "Electronic Warfare in the Information Age", Artech
+        House, 1999
+    Skolnik, M. I. (ed.), "Radar Handbook", 3rd Ed., McGraw-Hill, 2008
 """
 
 from dataclasses import dataclass
@@ -141,7 +140,7 @@ def _calculate_jsr_jit(
     Returns:
         JSR [linear]
 
-    Reference: Schleher, Eq. 4.1
+    Reference: Schleher
     """
     if target_range < 1 or jammer_range < 1:
         return 0.0
@@ -251,7 +250,7 @@ class ECMSimulator:
 
         Burn-through range is where radar can detect target despite jamming.
 
-        Reference: Schleher (1999), Eq. 4.5
+        Reference: Schleher (1999)
 
         Self-screening jammer: S/J = Pt·Gt·σ·Bj / (4π·R²·Pj·Gj·Br) = SNR_req, so
         R_bt = sqrt((Pt · Gt · σ) / (Pj · Gj · 4π · SNR_req · Br/Bj)),
@@ -289,9 +288,7 @@ class ECMSimulator:
         return 0.0
 
 
-# ═══════════════════════════════════════════════════════════════════════
 # Digital radio-frequency memory deception
-# ═══════════════════════════════════════════════════════════════════════
 
 C_LIGHT = 299_792_458.0
 
@@ -319,7 +316,7 @@ class DRFMConfig:
         mode: 'rgpo' for range pull, 'vgpo' for velocity pull
         vgpo_accel_hz_per_s: Velocity gate pull acceleration [Hz/s]
 
-    Reference: Schleher (1999), Ch. 7
+    Reference: Schleher (1999)
     """
 
     power_watts: float = 500.0
@@ -368,8 +365,8 @@ class DRFMJammer:
         3. Pulls velocity gate away from true target Doppler
 
     Reference:
-        - Schleher, "Electronic Warfare in the Information Age", 1999, Ch. 7
-        - Skolnik, "Radar Handbook", 3rd Ed., Ch. 24.3
+        - Schleher, "Electronic Warfare in the Information Age", 1999
+        - Skolnik, "Radar Handbook", 3rd Ed.
     """
 
     def __init__(self, config: Optional[DRFMConfig] = None) -> None:

@@ -1,14 +1,13 @@
 """
-Radar Cross Section (RCS) and Swerling Fluctuation Models
-
-Swerling fluctuation statistics, aspect profiles, frequency tables and the
-conducting sphere.
+Radar cross-section: Swerling fluctuation, aspect profiles, tables over
+frequency, and the conducting sphere.
 
 References:
-    - Swerling, P., "Probability of Detection for Fluctuating Targets",
-      IRE Transactions on Information Theory, Vol. IT-6, pp. 269-308, April 1960
-    - Skolnik, "Radar Handbook", 3rd Ed., Chapter 14
-    - IEEE Std 686-2008, "IEEE Standard Radar Definitions"
+    Swerling, P., "Probability of Detection for Fluctuating Targets", IRE
+        Trans. Information Theory, Vol. IT-6, pp. 269-308, April 1960
+    Knott, E. F., Shaeffer, J. F. & Tuley, M. T., "Radar Cross Section",
+        2nd Ed., SciTech, 2004
+    Ruck, G. T. et al., "Radar Cross Section Handbook", Plenum, 1970
 """
 
 from dataclasses import dataclass
@@ -72,7 +71,7 @@ class SwerlingRCS:
         Returns:
             Fluctuated RCS value [m²]
 
-        Reference: Swerling, 1960, Eqs. 3-8
+        Reference: Swerling, 1960
         """
         if mean_rcs <= 0:
             return 0.0
@@ -110,71 +109,6 @@ class SwerlingRCS:
             return rng.gamma(2, mean_rcs / 2)
 
         return mean_rcs
-
-    @staticmethod
-    def get_pdf(
-        rcs_values: np.ndarray, mean_rcs: float, model: SwerlingModel
-    ) -> np.ndarray:
-        """
-        Get probability density function for RCS values.
-
-        Args:
-            rcs_values: Array of RCS values to evaluate [m²]
-            mean_rcs: Mean RCS value [m²]
-            model: Swerling model type
-
-        Returns:
-            PDF values for each RCS value
-        """
-        sigma = np.asarray(rcs_values)
-        sigma = np.maximum(sigma, 1e-10)  # Avoid division by zero
-        sigma_avg = max(mean_rcs, 1e-10)
-
-        if model in [SwerlingModel.SWERLING_1, SwerlingModel.SWERLING_2]:
-            # Exponential (Rayleigh power)
-            pdf = (1 / sigma_avg) * np.exp(-sigma / sigma_avg)
-
-        elif model in [SwerlingModel.SWERLING_3, SwerlingModel.SWERLING_4]:
-            # Chi-squared with 4 degrees of freedom
-            pdf = (4 * sigma / (sigma_avg**2)) * np.exp(-2 * sigma / sigma_avg)
-
-        else:
-            # Non-fluctuating (delta function approximation)
-            pdf = np.zeros_like(sigma)
-            idx = np.argmin(np.abs(sigma - sigma_avg))
-            if len(pdf) > 0:
-                pdf[idx] = 1.0
-
-        return pdf
-
-    @staticmethod
-    def get_fluctuation_loss(
-        model: SwerlingModel, pd: float = 0.9, pfa: float = 1e-6
-    ) -> float:
-        """
-        Get fluctuation loss compared to Swerling 0 (non-fluctuating).
-
-        Args:
-            model: Swerling model type
-            pd: Probability of detection
-            pfa: Probability of false alarm
-
-        Returns:
-            Fluctuation loss [dB] (additional SNR required)
-
-        Reference: Skolnik, Table 2.2
-        """
-        # Approximate fluctuation losses (Pd=0.9, Pfa=1e-6)
-        fluctuation_loss = {
-            SwerlingModel.SWERLING_0: 0.0,
-            SwerlingModel.SWERLING_1: 8.4,
-            SwerlingModel.SWERLING_2: 7.5,
-            SwerlingModel.SWERLING_3: 5.8,
-            SwerlingModel.SWERLING_4: 5.5,
-        }
-
-        return fluctuation_loss.get(model, 0.0)
-
 
 def calculate_aspect_angle(
     target_position: np.ndarray, target_heading: float, radar_position: np.ndarray
@@ -240,8 +174,8 @@ class AspectProfile:
 
 
 # Broad features of measured aircraft patterns: a broadside flash some 10 dB
-# above the nose-on level and a tail aspect a few dB above it (Skolnik 2001,
-# Sec. 2.7; Knott, Shaeffer & Tuley, "Radar Cross Section", 2nd Ed., 2004).
+# above the nose-on level and a tail aspect a few dB above it (Skolnik 2001;
+# Knott, Shaeffer & Tuley, "Radar Cross Section", 2nd Ed., 2004).
 # Not the pattern of any particular aircraft.
 ASPECT_PRESETS: Dict[str, AspectProfile] = {
     "aircraft": AspectProfile((0.0, 60.0, 90.0, 120.0, 180.0), (0.0, 2.0, 12.0, 2.0, 3.0)),

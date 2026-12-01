@@ -228,7 +228,7 @@ class TrackManager:
         self.kf = LinearKalmanFilter(
             process_noise=process_noise, measurement_noise=measurement_noise
         )
-        self._ekf = ExtendedKalmanFilter(process_noise=process_noise, snr_adapt=False)
+        self._ekf = ExtendedKalmanFilter()
         self.imm_cv_process_noise = 1.0
 
         self.tracks: Dict[int, Track] = {}
@@ -260,7 +260,7 @@ class TrackManager:
         if self.filter_type == "ekf" and plot.has_polar:
             assert plot.ground_range_m is not None and plot.azimuth_rad is not None
             assert plot.range_sigma_m is not None and plot.azimuth_sigma_rad is not None
-            return self._ekf.update_compass(
+            return self._ekf.update(
                 state,
                 plot.ground_range_m,
                 plot.azimuth_rad,
@@ -347,7 +347,7 @@ class TrackManager:
             track = self.tracks[track_id]
             plot = plots[det_idx]
             if track.hits == 1 and track.last_measurement is not None:
-                # Two-point differencing initiation (Bar-Shalom et al. 2001, Sec. 5.5)
+                # Two-point differencing initiation (Bar-Shalom et al. 2001)
                 track.state = self._two_point_state(track, plot, current_time - track.last_update)
             else:
                 track.state = self._update(track.state, plot)
@@ -677,10 +677,6 @@ class TrackManager:
         """Get established tracks, including tracks currently coasting."""
         established = {TrackStatus.CONFIRMED, TrackStatus.COASTING}
         return [t for t in self.tracks.values() if t.status in established]
-
-    def get_track_by_id(self, track_id: int) -> Optional[Track]:
-        """Get track by ID."""
-        return self.tracks.get(track_id)
 
     def clear(self) -> None:
         """Clear all tracks."""

@@ -1,19 +1,13 @@
 """
-Physical Constants for Radar Simulation
+Physical constants, SI units. Every module takes them from here.
 
-All constants are in SI units as per IEEE Std 686-2008 and CODATA 2018.
-
-References:
-    - CODATA 2018: Fundamental Physical Constants
-    - ITU-R P.676-12: Attenuation by atmospheric gases
-    - IEEE Std 686-2008: Standard Radar Definitions
+c, k and h are exact by the 2019 definition of the SI; the reference
+atmosphere is that of ITU-R P.676 and the Earth radius the mean radius.
 """
 
 from typing import Final
 
-# =============================================================================
-# FUNDAMENTAL CONSTANTS (CODATA 2018 - Exact definitions)
-# =============================================================================
+# Fundamental constants (exact in the SI since 2019)
 
 SPEED_OF_LIGHT: Final[float] = 299_792_458.0
 """Speed of light in vacuum [m/s] - Exact SI definition"""
@@ -24,9 +18,7 @@ BOLTZMANN_CONSTANT: Final[float] = 1.380649e-23
 PLANCK_CONSTANT: Final[float] = 6.62607015e-34
 """Planck constant [J·s] - Exact SI definition"""
 
-# =============================================================================
-# ATMOSPHERIC/ENVIRONMENTAL CONSTANTS (ITU-R P.676-12)
-# =============================================================================
+# Reference atmosphere
 
 STANDARD_TEMPERATURE: Final[float] = 290.0
 """Standard reference temperature [K] - IEEE noise figure reference"""
@@ -37,26 +29,10 @@ STANDARD_PRESSURE: Final[float] = 1013.25
 STANDARD_WATER_VAPOR_DENSITY: Final[float] = 7.5
 """Standard water vapor density [g/m³] - ITU-R P.676"""
 
-# =============================================================================
-# EARTH PARAMETERS
-# =============================================================================
+# Earth parameters
 
 EARTH_RADIUS: Final[float] = 6_371_000.0
 """Mean Earth radius [m] - WGS84 mean radius"""
 
-EARTH_RADIUS_EFFECTIVE: Final[float] = 6_371_000.0 * (4.0 / 3.0)
+EARTH_RADIUS_EFFECTIVE: Final[float] = EARTH_RADIUS * (4.0 / 3.0)
 """Effective Earth radius for 4/3 Earth model [m] - Standard radar refraction"""
-
-# =============================================================================
-# RADAR-SPECIFIC CONSTANTS
-# =============================================================================
-
-RADAR_CONSTANT_4PI_CUBED: Final[float] = (4.0 * 3.141592653589793) ** 3
-"""(4π)³ constant used in radar equation denominator"""
-
-DB_TO_LINEAR_FACTOR: Final[float] = 10.0
-"""Factor for dB to linear power conversion: P_linear = 10^(P_dB/10)"""
-
-# =============================================================================
-# NATO SYMBOLOGY COLORS (MIL-STD-2525D)
-# =============================================================================

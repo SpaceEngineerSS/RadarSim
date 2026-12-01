@@ -125,7 +125,7 @@ class ITU_R_P676:
     def dry_air_pressure_hpa(
         total_pressure_hpa: float, temperature_c: float, water_vapor_density: float
     ) -> float:
-        """Dry-air pressure p = P_total - e, with e = rho * T / 216.7 (P.676 Eq. 4)."""
+        """Dry-air pressure p = P_total - e, with e = rho * T / 216.7 (P.676)."""
         vapor_pressure = water_vapor_density * (temperature_c + 273.15) / 216.7
         if vapor_pressure >= total_pressure_hpa:
             raise ValueError("water vapour pressure exceeds the total pressure")

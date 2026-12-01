@@ -104,7 +104,7 @@ def test_cfar_loss_ordering_and_large_window_limit():
 
     losses = {kind: cfar_loss_db(kind, 16, 1e-6) for kind in ("CA", "GO", "SO", "OS")}
     assert losses["SO"] > losses["OS"] > losses["GO"] > losses["CA"] > 0.0
-    # CA-CFAR, single pulse Swerling 1 (Richards 2005, Fig. 16-12): about 2 dB for N = 16
+    # CA-CFAR, single pulse Swerling 1 (Richards 2005): about 2 dB for N = 16
     assert losses["CA"] == pytest.approx(2.0, abs=0.05)
     # The loss vanishes as the reference window grows
     assert cfar_loss_db("CA", 512, 1e-6) < 0.1
@@ -130,7 +130,7 @@ def test_ca_cfar_multiplier_and_loss_reduce_to_the_single_pulse_closed_forms():
     from radarsim.physics.metrics import ca_cfar_loss_db, ca_cfar_multiplier, cfar_loss_db
 
     for cells, pfa in ((8, 1e-4), (16, 1e-6), (32, 1e-8)):
-        # alpha = M (Pfa^(-1/M) - 1): Richards 2005, Sec. 16.3.
+        # alpha = M (Pfa^(-1/M) - 1): Richards 2005.
         assert ca_cfar_multiplier(cells, pfa) == pytest.approx(
             cells * (pfa ** (-1.0 / cells) - 1.0), rel=1e-5
         )

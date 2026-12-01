@@ -110,7 +110,7 @@ def test_surface_resolution_cell_uses_pulse_and_both_beamwidths():
     )
     range_extent = 299_792_458.0e-6 / 2.0 / np.cos(np.radians(5.0))
     cross_range = 40_000.0 * np.tan(np.radians(1.0))
-    # Pulse-limited strip R theta x (c tau / 2) sec(psi): Skolnik 2008, Ch. 7.
+    # Pulse-limited strip R theta x (c tau / 2) sec(psi): Skolnik 2008.
     assert area == pytest.approx(range_extent * cross_range)
 
 

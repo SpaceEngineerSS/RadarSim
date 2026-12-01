@@ -4,10 +4,10 @@ Propagation over a spherical Earth: horizon, multipath and slant-path absorption
 Geometry uses the effective Earth radius k R_E with k = 4/3 (standard refraction).
 
 References:
-    - Blake, L.V. "Radar Range-Performance Analysis", Artech House, 1986, Ch. 6
+    - Blake, L.V. "Radar Range-Performance Analysis", Artech House, 1986
       (pattern-propagation factor, reflection point on a spherical Earth)
     - Kerr, D.E. (ed.) "Propagation of Short Radio Waves", MIT Rad. Lab. Vol. 13,
-      1951, Sec. 2.13 (divergence factor)
+      1951 (divergence factor)
     - Ament, W.S. "Toward a theory of reflection by a rough surface", Proc. IRE
       41(1), 1953 (roughness factor)
     - ITU-R P.676-13 Annex 1 (line-by-line slant paths), ITU-R P.835-6 (mean
@@ -28,7 +28,7 @@ from .constants import EARTH_RADIUS_EFFECTIVE, SPEED_OF_LIGHT
 SIGNIFICANT_WAVE_HEIGHT_M = (0.0, 0.05, 0.3, 0.875, 1.875, 3.25, 5.0)
 
 # Sea water at microwave frequencies: relative permittivity and conductivity
-# (Blake 1986, Ch. 6; about 10 deg C and 3.5 % salinity, usable to X band).
+# (Blake 1986; about 10 deg C and 3.5 % salinity, usable to X band).
 SEA_PERMITTIVITY = 80.0
 SEA_CONDUCTIVITY_S_M = 4.3
 
@@ -50,7 +50,7 @@ def beyond_horizon(
     ground_range_m: float,
     earth_radius_m: float = EARTH_RADIUS_EFFECTIVE,
 ) -> bool:
-    """True when the smooth Earth blocks the line of sight (Skolnik 2008, Sec. 2.12)."""
+    """True when the smooth Earth blocks the line of sight (Skolnik 2008)."""
     return ground_range_m > horizon_range_m(radar_height_m, earth_radius_m) + horizon_range_m(
         target_height_m, earth_radius_m
     )
@@ -93,7 +93,7 @@ def reflection_geometry(
     h1_m: float, h2_m: float, ground_range_m: float, earth_radius_m: float = EARTH_RADIUS_EFFECTIVE
 ) -> Optional[ReflectionGeometry]:
     """
-    Solve the reflection point (Blake 1986, Ch. 6; Kerr 1951, Sec. 2.13).
+    Solve the reflection point (Blake 1986; Kerr 1951).
 
     Returns None when either end is at or below the surface or the path is beyond
     the horizon, where the two-ray picture no longer applies.
@@ -124,7 +124,7 @@ def fresnel_reflection_coefficient(
     grazing_rad: float, relative_permittivity: complex, polarization: str = "H"
 ) -> complex:
     """
-    Smooth-surface Fresnel reflection coefficient (Blake 1986, Ch. 6).
+    Smooth-surface Fresnel reflection coefficient (Blake 1986).
 
     ``relative_permittivity`` is eps' - j eps'' (for a conductor eps'' = 60 lambda sigma).
     """
@@ -166,7 +166,7 @@ def propagation_factor(
     earth_radius_m: float = EARTH_RADIUS_EFFECTIVE,
 ) -> float:
     """
-    One-way pattern-propagation factor F = |E / E_free space| (Blake 1986, Ch. 6).
+    One-way pattern-propagation factor F = |E / E_free space| (Blake 1986).
 
     F = | f_d + f_r rho D exp(-j (2 pi delta / lambda)) |, with rho the complex
     reflection coefficient times the roughness factor, D the divergence factor

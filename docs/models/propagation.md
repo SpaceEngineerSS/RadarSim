@@ -40,7 +40,7 @@ the radar and \(d_2\) from the target the ray must clear
 h_{terrain}(x, y) + \frac{d_1 d_2}{2 k R_E}, \qquad k = 4/3,
 \]
 
-the Earth bulge of the 4/3-radius model (Skolnik 2008, §2.12). A masked target gets
+the Earth bulge of the 4/3-radius model (Skolnik 2008). A masked target gets
 no SNR and cannot be detected; the event log records when it becomes masked and when
 it reappears.
 

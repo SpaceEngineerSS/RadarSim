@@ -2,7 +2,7 @@
 Tracking: converted measurements, filter consistency, IMM, M-of-N initiation,
 probabilistic data association and the height filter.
 
-Consistency is judged the way Bar-Shalom, Li & Kirubarajan (2001, Sec. 5.4)
+Consistency is judged the way Bar-Shalom, Li & Kirubarajan (2001)
 prescribe: over Monte Carlo runs the normalised estimation error squared must
 average the dimension of the state within its chi-square bounds.
 """

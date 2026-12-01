@@ -1,17 +1,12 @@
-# Developed by Mehmet Gümüş (@SpaceEngineerSS) - RadarSim v2.x
 """
-Linear Kalman Filter for Radar Target Tracking
+Constant-velocity Kalman filter on [x, y, vx, vy] with position measurements.
 
-Implements a Constant Velocity (CV) motion model for Track-While-Scan (TWS)
-radar systems. Uses standard Kalman filter equations for prediction and update.
-
-State Vector: [x, y, vx, vy]^T
-    - x, y: Position in Cartesian coordinates (meters)
-    - vx, vy: Velocity components (m/s)
+Process noise is continuous white-noise acceleration, so the covariance added
+over a revisit interval does not depend on how many steps it is split into.
 
 Reference:
-    - Bar-Shalom, Y. "Estimation with Applications to Tracking and Navigation", 2001
-    - Blackman, S. "Design and Analysis of Modern Tracking Systems", 1999
+    Bar-Shalom, Y., Li, X. R. & Kirubarajan, T., "Estimation with Applications
+        to Tracking and Navigation", Wiley, 2001
 """
 
 from dataclasses import dataclass
@@ -149,7 +144,7 @@ class LinearKalmanFilter:
         many steps it is split into, so tracking quality is independent of
         the simulation step size.
 
-        Reference: Bar-Shalom, Li & Kirubarajan (2001), Eq. 6.2.2-12
+        Reference: Bar-Shalom, Li & Kirubarajan (2001)
         """
         q = self.process_noise**2  # [m^2/s^3] for a 1 s correlation
         dt2, dt3 = dt * dt, dt * dt * dt

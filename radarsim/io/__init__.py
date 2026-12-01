@@ -1,8 +1,4 @@
-"""
-RadarSim I/O Package
-
-Data import/export and replay functionality.
-"""
+"""Scenario files, recordings and reports."""
 
 from .replay_loader import ReplayLoader, SimulationState
 

@@ -1,29 +1,32 @@
 """
-Radar Performance Metrics
+Detection probability and CFAR loss.
 
-Provides statistical calculations for radar detection performance analysis.
-
-Includes:
-    - Albersheim's equation for Pd calculation
-    - Shnidman's approximation for Swerling targets
-    - Maximum range calculations
-    - ROC curve generation
+``calculate_pd_swerling`` gives the probability that a square-law detector
+integrating N pulses declares a Swerling 0 to 4 target at a given mean
+signal-to-noise ratio and false-alarm probability. The CFAR functions give the
+extra signal a threshold estimated from reference cells costs.
 
 References:
-    - Albersheim, W.J., "A Closed-Form Approximation to Robertson's
-      Detection Characteristics", IEEE Trans. AES, 1981
-    - Shnidman, D.A., "Determination of Required SNR Values",
-      IEEE Trans. AES, 2002
-    - Skolnik, "Radar Handbook", 3rd Ed., Chapter 2
+    Marcum, J. I., "A Statistical Theory of Target Detection by Pulsed Radar",
+        IRE Trans. Information Theory, Vol. IT-6, 1960
+    Swerling, P., "Probability of Detection for Fluctuating Targets", IRE
+        Trans. Information Theory, Vol. IT-6, 1960
+    DiFranco, J. V. & Rubin, W. L., "Radar Detection", Prentice-Hall, 1968
+    Albersheim, W. J., "A Closed-Form Approximation to Robertson's Detection
+        Characteristics", Proc. IEEE, Vol. 69, No. 7, 1981
+    Gandhi, P. P. & Kassam, S. A., "Analysis of CFAR Processors in
+        Nonhomogeneous Background", IEEE Trans. Aerospace and Electronic
+        Systems, Vol. 24, No. 4, 1988
+    Rohling, H., "Radar CFAR Thresholding in Clutter and Multiple Target
+        Situations", IEEE Trans. Aerospace and Electronic Systems, Vol. 19,
+        No. 4, 1983
 """
 
 import functools
-from typing import Any, Dict, Tuple
+from typing import Tuple
 
 import numpy as np
 from scipy import optimize, special, stats
-
-from .constants import BOLTZMANN_CONSTANT, SPEED_OF_LIGHT, STANDARD_TEMPERATURE
 
 
 def albersheim_snr(pd: float, pfa: float, n_pulses: int = 1) -> float:
@@ -68,7 +71,7 @@ def _swerling1_pd(snr_linear: float, threshold: float, n_pulses: int) -> float:
     """
     Exact Swerling-1 Pd for N non-coherently integrated pulses.
 
-    Reference: DiFranco & Rubin, "Radar Detection" (1968); Mahafza (2013), Eq. 3.5
+    Reference: DiFranco & Rubin, "Radar Detection" (1968); Mahafza (2013)
     """
     if n_pulses == 1:
         return float(np.exp(-threshold / (1.0 + snr_linear)))
@@ -88,6 +91,7 @@ def _swerling1_pd(snr_linear: float, threshold: float, n_pulses: int) -> float:
 
 
 _LEGENDRE_NODES, _LEGENDRE_WEIGHTS = np.polynomial.legendre.leggauss(96)
+_SERIES_TERMS = 4000
 
 
 def _mixture_pd(snr_linear: float, threshold: float, n_pulses: int, gamma_shape: float) -> float:
@@ -95,11 +99,27 @@ def _mixture_pd(snr_linear: float, threshold: float, n_pulses: int, gamma_shape:
     Swerling-0 Pd averaged over a gamma-distributed RCS (mean 1, shape k).
 
     Conditioned on the RCS factor x the integrated statistic is non-central
-    chi-square, so Pd = E_x[Q_ncx2(2T; 2N, 2N SNR x)]. The expectation is taken
-    over the RCS cumulative probability u in [0, 1] with 96-point Gauss-Legendre
-    rules on both sides of the transition x = T/(N SNR), which keeps the
-    absolute error below 1e-5 at a fraction of a millisecond per call.
+    chi-square, so Pd = E_x[Q_ncx2(2T; 2N, 2N SNR x)].
+
+    A non-central chi-square is a Poisson mixture of central ones, and a
+    Poisson count whose mean is gamma distributed is negative binomial, so
+
+        Pd = sum_j NB(j; k, k / (k + N SNR)) Q(N + j, T)
+
+    with Q the regularised upper incomplete gamma function. Every term is
+    positive, which keeps small probabilities accurate to rounding. The sum
+    needs about N SNR terms; above ``_SERIES_TERMS`` the expectation is taken
+    instead over the RCS cumulative probability u in [0, 1] with 96-point
+    Gauss-Legendre rules on both sides of the transition x = T/(N SNR). Pd is
+    then well above the false-alarm rate and the absolute error of the rule,
+    below 1e-5, is small beside it.
     """
+    success = gamma_shape / (gamma_shape + n_pulses * snr_linear)
+    last = stats.nbinom.isf(1e-14, gamma_shape, success)
+    if last <= _SERIES_TERMS:
+        j = np.arange(int(last) + 1)
+        weights = stats.nbinom.pmf(j, gamma_shape, success)
+        return float(np.dot(weights, special.gammaincc(n_pulses + j, threshold)))
     rcs = stats.gamma(gamma_shape, scale=1.0 / gamma_shape)
     knee = float(np.clip(rcs.cdf(threshold / (n_pulses * snr_linear)), 1e-12, 1.0 - 1e-12))
     total = 0.0
@@ -159,162 +179,6 @@ def calculate_pd_swerling(
     return _pd_cached(round(float(snr_db), 4), float(pfa), int(swerling_case), int(n_pulses))
 
 
-def calculate_pd_vs_range(
-    ranges_km: np.ndarray,
-    radar_power_w: float,
-    antenna_gain_db: float,
-    wavelength_m: float,
-    rcs_m2: float,
-    noise_figure_db: float = 5.0,
-    bandwidth_hz: float = 1e6,
-    pfa: float = 1e-6,
-    swerling_case: int = 1,
-    losses_db: float = 10.0,
-) -> np.ndarray:
-    """
-    Calculate Pd vs Range curve.
-
-    Uses the radar equation to compute SNR at each range,
-    then converts to Pd using Swerling model.
-
-    Args:
-        ranges_km: Array of ranges [km]
-        radar_power_w: Transmit power [W]
-        antenna_gain_db: Antenna gain [dB]
-        wavelength_m: Wavelength [m]
-        rcs_m2: Target RCS [m²]
-        noise_figure_db: Receiver noise figure [dB]
-        bandwidth_hz: Receiver bandwidth [Hz]
-        pfa: False alarm probability
-        swerling_case: Swerling fluctuation model
-        losses_db: System losses [dB]
-
-    Returns:
-        Array of Pd values
-    """
-    ranges_m = ranges_km * 1000
-
-    # Convert to linear
-    antenna_gain = 10 ** (antenna_gain_db / 10)
-    noise_figure = 10 ** (noise_figure_db / 10)
-    losses = 10 ** (losses_db / 10)
-
-    # Noise power
-    noise_power = BOLTZMANN_CONSTANT * STANDARD_TEMPERATURE * bandwidth_hz * noise_figure
-
-    # Received power (radar equation)
-    numerator = radar_power_w * (antenna_gain**2) * (wavelength_m**2) * rcs_m2
-    denominator = ((4 * np.pi) ** 3) * (ranges_m**4) * losses
-
-    received_power = numerator / denominator
-
-    # SNR
-    snr_linear = received_power / noise_power
-    snr_db = 10 * np.log10(np.maximum(snr_linear, 1e-10))
-
-    # Calculate Pd for each range
-    pd_values = np.array(
-        [calculate_pd_swerling(snr, pfa, swerling_case) for snr in snr_db]
-    )
-
-    return pd_values
-
-
-def generate_roc_curves(
-    snr_values_db: Tuple[float, ...] = (5, 10, 13, 15, 20),
-    pfa_range: Tuple[float, float] = (1e-10, 1e-2),
-    n_points: int = 100,
-    swerling_case: int = 1,
-) -> dict:
-    """
-    Generate ROC curves for multiple SNR values.
-
-    Args:
-        snr_values_db: List of SNR values to plot
-        pfa_range: (min, max) Pfa range
-        n_points: Number of points per curve
-        swerling_case: Swerling fluctuation model
-
-    Returns:
-        Dict with 'pfa' array and 'pd' dict (keyed by SNR)
-    """
-    pfa_values = np.logspace(np.log10(pfa_range[0]), np.log10(pfa_range[1]), n_points)
-
-    result: Dict[str, Any] = {"pfa": pfa_values, "pd": {}}
-
-    for snr in snr_values_db:
-        pd_values = np.array(
-            [calculate_pd_swerling(snr, pfa, swerling_case) for pfa in pfa_values]
-        )
-        result["pd"][snr] = pd_values
-
-    return result
-
-
-def calculate_max_range(
-    pd: float,
-    pfa: float,
-    rcs_m2: float,
-    radar_power_w: float,
-    antenna_gain_db: float,
-    frequency_hz: float,
-    noise_figure_db: float = 5.0,
-    bandwidth_hz: float = 1e6,
-    losses_db: float = 10.0,
-    swerling_case: int = 1,
-) -> float:
-    """
-    Calculate maximum detection range for given Pd requirement.
-
-    Inverts the radar equation using binary search.
-
-    Args:
-        pd: Required probability of detection
-        pfa: Probability of false alarm
-        rcs_m2: Target RCS [m²]
-        radar_power_w: Transmit power [W]
-        antenna_gain_db: Antenna gain [dB]
-        frequency_hz: Radar frequency [Hz]
-        noise_figure_db: Noise figure [dB]
-        bandwidth_hz: Receiver bandwidth [Hz]
-        losses_db: System losses [dB]
-        swerling_case: Swerling model
-
-    Returns:
-        Maximum range in km
-    """
-    wavelength_m = SPEED_OF_LIGHT / frequency_hz
-
-    # Binary search for max range
-    r_min, r_max = 1.0, 1000.0  # km
-
-    for _ in range(50):  # 50 iterations for convergence
-        r_mid = (r_min + r_max) / 2
-
-        pd_at_range = calculate_pd_vs_range(
-            np.array([r_mid]),
-            radar_power_w,
-            antenna_gain_db,
-            wavelength_m,
-            rcs_m2,
-            noise_figure_db,
-            bandwidth_hz,
-            pfa,
-            swerling_case,
-            losses_db,
-        )[0]
-
-        if pd_at_range > pd:
-            r_min = r_mid
-        else:
-            r_max = r_mid
-
-        if r_max - r_min < 0.1:
-            break
-
-    return r_mid
-
-
 def _cfar_swerling1_pd(u: float, cfar_type: str, n_ref: int, os_rank: int) -> float:
     """
     Single-pulse Swerling-1 Pd (or Pfa with SNR = 0) of an adaptive threshold.
@@ -322,7 +186,7 @@ def _cfar_swerling1_pd(u: float, cfar_type: str, n_ref: int, os_rank: int) -> fl
     ``u`` = T / (1 + SNR), where T multiplies the sum of the reference cells
     (CA/GO/SO, n = N/2 cells per side) or the k-th ordered cell (OS).
 
-    Reference: Gandhi & Kassam, IEEE Trans. AES-24(4), 1988, Eqs. 11, 22, 26;
+    Reference: Gandhi & Kassam, IEEE Trans. AES-24(4), 1988;
     Rohling, IEEE Trans. AES-19(4), 1983 (OS)
     """
     if cfar_type == "CA":
@@ -362,7 +226,7 @@ def cfar_loss_db(
     Returns:
         CFAR loss [dB] (positive)
 
-    Reference: Richards (2005), Sec. 16.4; Gandhi & Kassam (1988)
+    Reference: Richards (2005); Gandhi & Kassam (1988)
     """
     cfar_type = cfar_type.upper()
     if not 0.0 < pfa < 1.0:
@@ -409,7 +273,7 @@ def ca_cfar_multiplier(reference_cells: int, pfa: float, n_pulses: int = 1) -> f
     The test compares the sum of N square-law pulses with alpha times the mean
     of M reference cells of the same statistic. In noise the estimate is gamma
     distributed, and alpha solves E[P(sum > alpha Z)] = Pfa. For N = 1 this is
-    the closed form alpha = M (Pfa^(-1/M) - 1) (Richards 2005, Sec. 16.3).
+    the closed form alpha = M (Pfa^(-1/M) - 1) (Richards 2005).
     """
     if reference_cells < 1 or n_pulses < 1 or not 0.0 < pfa < 1.0:
         raise ValueError("invalid CFAR parameters")

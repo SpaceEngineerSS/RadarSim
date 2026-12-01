@@ -11,7 +11,7 @@ Reference:
         Measurements for Tracking", IEEE Trans. Aerospace and Electronic
         Systems, Vol. 34, No. 3, 1998
     Bar-Shalom, Y., Li, X.R. & Kirubarajan, T., "Estimation with Applications
-        to Tracking and Navigation", 2001, Sec. 10.4
+        to Tracking and Navigation", 2001
 """
 
 from dataclasses import dataclass, field

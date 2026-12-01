@@ -8,7 +8,7 @@ elevation to a position on the ground plane, to a track-while-scan tracker.
 ## Filter
 
 Each track is a constant-velocity Kalman filter on \([x, y, \dot x, \dot y]\) with
-continuous white-noise acceleration (Bar-Shalom, Li & Kirubarajan 2001, §6.2.2):
+continuous white-noise acceleration (Bar-Shalom, Li & Kirubarajan 2001):
 
 \[
 Q(\Delta t) = q\begin{bmatrix} \Delta t^3/3 & \Delta t^2/2 \\ \Delta t^2/2 & \Delta t \end{bmatrix}

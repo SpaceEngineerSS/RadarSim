@@ -18,9 +18,9 @@ re-aligned.
 
 References:
     Cumming, I.G. & Wong, F.H., "Digital Processing of Synthetic Aperture Radar
-        Data", Artech House, 2005, Ch. 6 (range-Doppler algorithm, SRC)
+        Data", Artech House, 2005 (range-Doppler algorithm, SRC)
     Chen, V.C. & Martorella, M., "Inverse Synthetic Aperture Radar Imaging",
-        SciTech, 2014, Ch. 2-3
+        SciTech, 2014
 """
 
 from __future__ import annotations

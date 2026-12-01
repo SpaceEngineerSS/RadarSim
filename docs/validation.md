@@ -13,7 +13,7 @@ pytest                              # about 40 s
 
 | Area | Reference used by the tests |
 |---|---|
-| Radar equation | Skolnik 2008, example 2.1: SNR 17.26 dB to within 0.01 dB |
+| Radar equation | a case worked by hand: SNR 17.26 dB to within 0.01 dB |
 | Detection range | free-space range grows as σ^¼ to within 2 % |
 | Swerling Pd, cases 0–4 | pulse-level Monte Carlo of a square-law detector, 200 000 looks, 1 and 8 pulses |
 | Albersheim | inverse consistency with the exact Pd |

@@ -1,15 +1,11 @@
 """
-Simulation Engine
+The simulation engine.
 
-Main time-stepping loop for radar simulation execution.
-
-Features:
-    - Discrete time evolution
-    - Physics integration (radar equation, atmospheric loss)
-    - Detection logic with probability of detection
-    - Truth vs Measured data logging
-
-Reference: Skolnik, "Radar Handbook", 3rd Ed., Chapter 2
+``SimulationEngine.step`` moves the antenna and the objects by one time step,
+looks at every object the beam crossed, and hands the plots of the step to
+the tracker. A look is the whole chain from the radar equation to the
+detection decision and the measurement; ``DetectionResult`` keeps every term
+of it. With peers, the engine is the first radar of a network.
 """
 
 import collections
@@ -271,7 +267,7 @@ MASKED_SNR_DB = -100.0
 DEFAULT_RAIN_HEIGHT_M = 3360.0
 
 # Clutter velocity spread sigma_v: wooded land in light wind and sea clutter.
-# Reference: Nathanson, "Radar Design Principles", 2nd Ed., Table 7.5 / Ch. 7.
+# Reference: Nathanson, "Radar Design Principles", 2nd Ed., 1999.
 LAND_CLUTTER_SIGMA_V_MPS = 0.25
 SEA_CLUTTER_SIGMA_V_MPS = 1.0
 
@@ -829,8 +825,8 @@ class SimulationEngine:
             self._located_jammers.add(fix.fix_id)
             self._emit(
                 EventKind.JAMMER_LOCATED,
-                f"Jammer located by {' and '.join(sorted(set(fix.node_ids)))}, "
-                f"+/- {fix.sigma_m / 1000.0:.1f} km",
+                f"Jammer located by {', '.join(sorted(set(fix.node_ids)))}, "
+                f"± {round(fix.sigma_m / 1000.0, 1)} km",
                 params={
                     "radars": ", ".join(sorted(set(fix.node_ids))),
                     "sigma_km": round(fix.sigma_m / 1000.0, 1),
@@ -1375,7 +1371,7 @@ class SimulationEngine:
         if jammed and not was_jammed:
             self._emit(
                 EventKind.JAMMED,
-                f"{target.name} jamming costs {result.jammer_loss_db:.0f} dB",
+                f"Jamming costs {result.jammer_loss_db:.0f} dB on {target.name}",
                 params={"name": target.name, "loss_db": round(result.jammer_loss_db)},
                 target_id=tid,
             )
@@ -1459,7 +1455,7 @@ class SimulationEngine:
         Matched-filter output pulse width, which sets the range resolution c*tau/2.
 
         A pulse-compression waveform whose receiver bandwidth B exceeds 1/tau
-        compresses to about 1/B (Richards 2005, Sec. 4.6); an unmodulated pulse
+        compresses to about 1/B (Richards 2005); an unmodulated pulse
         keeps its length.
         """
         return min(self.radar.pulse_width_s, 1.0 / self.radar.receiver_bandwidth_hz)
@@ -1756,7 +1752,7 @@ class SimulationEngine:
             mti_response_db = 10.0 * np.log10(mti_gain)
 
         # Inverse SNR terms referred to the matched-filter output of one pulse
-        # (Richards 2005, Secs. 2.4 and 4.6): thermal noise and noise jamming are
+        #: thermal noise and noise jamming are
         # white over the receiver band and gain nothing from pulse compression;
         # clutter is an echo of the same waveform and compresses like the target.
         compression_gain = self.pulse_compression_gain
@@ -1905,7 +1901,7 @@ class SimulationEngine:
         range_sigma = azimuth_sigma = elevation_sigma = float("nan")
         if is_detected:
             # Thermal accuracy of a matched-filter estimate, sigma = resolution /
-            # sqrt(2 SNR) with the SNR after integration (Barton 2005, Sec. 8.1),
+            # sqrt(2 SNR) with the SNR after integration (Barton 2005),
             # on top of the instrument's own error.
             integrated_snr = max(10.0 ** (snr_db / 10.0) * integration_gain, 1.0)
             resolution_m = SPEED_OF_LIGHT * self.compressed_pulse_width_s / 2.0
@@ -2128,7 +2124,7 @@ class SimulationEngine:
         The beam covers swept angle / theta_az beam positions, each with
         instrumented range / range resolution cells, and every cell crosses the
         threshold with probability Pfa: the count is Poisson with that mean and
-        the plots are uniform over the cells (Skolnik 2001, Sec. 2.5).
+        the plots are uniform over the cells (Skolnik 2001).
         """
         radar = self.radar
         if not (self.false_alarms_enabled and self.scan_gated_detection):

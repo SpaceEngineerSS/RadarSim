@@ -15,8 +15,8 @@ beamwidth:
 References:
     Taylor, T.T., "Design of Line-Source Antennas for Narrow Beamwidth and Low
         Side Lobes", IRE Trans. Antennas and Propagation, Vol. AP-3, 1955
-    Balanis, C.A., "Antenna Theory", 4th Ed., 2016, Ch. 7
-    Skolnik, M.I., "Introduction to Radar Systems", 3rd Ed., 2001, Ch. 9
+    Balanis, C.A., "Antenna Theory", 4th Ed., 2016
+    Skolnik, M.I., "Introduction to Radar Systems", 3rd Ed., 2001
 """
 
 import functools

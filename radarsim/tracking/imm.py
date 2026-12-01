@@ -15,7 +15,7 @@ References:
         for Systems with Markovian Switching Coefficients", IEEE Trans.
         Automatic Control, Vol. 33, No. 8, 1988
     Bar-Shalom, Y., Li, X.R. & Kirubarajan, T., "Estimation with Applications
-        to Tracking and Navigation", 2001, Secs. 11.6-11.7
+        to Tracking and Navigation", 2001
 """
 
 from dataclasses import dataclass

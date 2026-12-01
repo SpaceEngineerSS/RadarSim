@@ -1,18 +1,4 @@
-"""
-RadarSim Physics Package
-
-Modular physics calculations for radar simulation.
-IEEE Std 686-2008 compliant with scientific references.
-
-Modules:
-    - constants: Physical constants (SI units)
-    - radar_equation: Core radar equation calculations
-    - atmospheric: ITU-R P.676-12 atmospheric attenuation
-    - rcs: RCS and Swerling fluctuation models
-    - clutter: Ground, sea, and weather clutter models
-    - ecm: Electronic countermeasures simulation
-    - terrain: Terrain generation and line-of-sight physics
-"""
+"""Physics of one radar look: the radar equation, propagation, clutter, cross-section, jamming."""
 
 from .atmospheric import ITU_R_P676
 from .constants import (

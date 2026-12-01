@@ -6,12 +6,12 @@ of an MTI canceller, the integration improvement factor and binary (M-of-N)
 integration.
 
 References:
-    - Skolnik, M.I. "Introduction to Radar Systems", 3rd Ed., 2001: Sec. 2.6
-      (integration of pulses, binary integration), Sec. 2.10 (beam-shape loss),
-      Sec. 3.1-3.2 (delay-line cancellers, blind speeds, staggered PRF)
+    - Skolnik, M.I. "Introduction to Radar Systems", 3rd Ed., 2001
+      (integration of pulses, binary integration, beam-shape loss,
+      delay-line cancellers, blind speeds, staggered PRF)
     - Blake, L.V. "The effective number of pulses per beamwidth for a scanning
       radar", Proc. IRE 41(6), 1953 (1.6 dB beam-shape loss)
-    - Barton, D.K. "Radar System Analysis and Modeling", 2005, Sec. 2.6 (eclipsing)
+    - Barton, D.K. "Radar System Analysis and Modeling", 2005 (eclipsing)
 """
 
 import functools
@@ -61,7 +61,7 @@ def cosecant_squared_gain(elevation_rad: float, shaped_from_rad: float, shaped_t
 
     Full gain up to ``shaped_from_rad``, then csc^2(el)/csc^2(el_0) up to
     ``shaped_to_rad`` so that a target at constant height returns a constant
-    echo (Skolnik 2001, Sec. 2.11); nothing above.
+    echo (Skolnik 2001); nothing above.
     """
     if elevation_rad <= shaped_from_rad:
         return 1.0
@@ -91,7 +91,7 @@ def eclipsing_factor(range_m: float, prf_hz: float, pulse_width_s: float) -> flo
     The receiver is blanked for the transmitted pulse at the start of every
     repetition interval. With matched filtering the output voltage is
     proportional to the received fraction, so the SNR scales with its square
-    (Barton 2005, Sec. 2.6). The same expression covers the minimum range
+    (Barton 2005). The same expression covers the minimum range
     R < c tau / 2.
     """
     interval = 1.0 / prf_hz
@@ -118,7 +118,7 @@ def mti_response(
 
     |H(f)|^2 = (2 sin(pi f / f_p))^(2n), divided by the average gain C(2n, n)
     (2 for a single canceller, 6 for a double) so that white noise passes with
-    unit gain (Skolnik 2001, Sec. 3.2). The response vanishes at the
+    unit gain (Skolnik 2001). The response vanishes at the
     blind speeds v = k lambda f_p / 2. ``stagger_ratios`` lists the repetition
     intervals of a staggered PRF relative to the mean; the response is then the
     mean over the intervals, which fills the nulls.
@@ -143,7 +143,7 @@ def first_blind_speed_mps(wavelength_m: float, prf_hz: float) -> float:
 def integration_improvement_factor(n_pulses: int, pfa: float, pd: float = 0.5) -> float:
     """
     Reduction in the single-pulse SNR needed when ``n_pulses`` are integrated
-    non-coherently (linear ratio, between sqrt(n) and n; Skolnik 2001, Sec. 2.6),
+    non-coherently (linear ratio, between sqrt(n) and n; Skolnik 2001),
     from Albersheim's equation for a steady target.
     """
     if n_pulses <= 1:
@@ -169,7 +169,7 @@ def binary_integration_pd(
 
     Each pulse is compared with a first threshold set for the per-pulse
     false-alarm probability p_fa that yields ``pfa`` after M-of-N; a detection
-    is declared when at least M pulses cross it (Skolnik 2001, Sec. 2.6). The
+    is declared when at least M pulses cross it (Skolnik 2001). The
     per-pulse crossing probabilities are independent for steady and
     pulse-to-pulse fluctuating targets (Swerling 0, 2, 4); for scan-to-scan
     fluctuation (1, 3) the binomial is averaged over the RCS of the dwell.
@@ -201,7 +201,7 @@ def binary_integration_pd(
 
 
 def optimum_binary_m(n_pulses: int) -> int:
-    """Second threshold near the optimum M = 1.5 sqrt(N) (Skolnik 2001, Sec. 2.6)."""
+    """Second threshold near the optimum M = 1.5 sqrt(N) (Skolnik 2001)."""
     return int(np.clip(round(1.5 * np.sqrt(n_pulses)), 1, n_pulses))
 
 

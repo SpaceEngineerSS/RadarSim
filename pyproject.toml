@@ -42,6 +42,8 @@ gui = [
 dev = [
     "pytest>=7.0",
     "pytest-cov>=4.0",
+    "pytest-timeout>=2.3",
+    "hypothesis>=6.100",
     "ruff>=0.14",
     "mypy>=1.8",
     "bandit>=1.7",
@@ -110,8 +112,15 @@ ignore_errors = true
 testpaths = ["tests"]
 python_files = ["test_*.py"]
 addopts = "-q --tb=short"
+# A test that hangs (a dialog left open, a thread that never answers) fails instead.
+timeout = 600
 markers = ["slow: long-running tests (deselect with -m 'not slow')"]
 
 [tool.coverage.run]
 source = ["radarsim"]
 omit = ["radarsim/ui/*"]
+
+[tool.coverage.report]
+# Bodies compiled by numba are not seen by the tracer; they are tested through their results.
+fail_under = 85
+exclude_also = ["if TYPE_CHECKING:", "raise NotImplementedError"]

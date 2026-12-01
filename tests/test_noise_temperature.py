@@ -2,7 +2,7 @@
 System noise temperature: Ts = Ta + T0 (F - 1), N = k Ts B.
 
 Reference values are worked by hand from the definition of the noise figure
-(Blake 1980, Sec. 4.1; Skolnik 2008, Sec. 2.5).
+(Blake 1980; Skolnik 2008).
 """
 
 import numpy as np

@@ -74,9 +74,7 @@ def _near_and_far_snr(close_range_km=10.0, far_range_km=500.0):
     snr = {r.target_id: r.snr_db for r in engine.step()}
     return snr[1], snr[2], engine.detection_threshold_db
 
-# =============================================================================
-# TEST 1: Linear Motion (Constant Velocity)
-# =============================================================================
+# Constant velocity
 
 
 class TestLinearMotion:
@@ -110,9 +108,7 @@ class TestLinearMotion:
         assert target.position[0] == pytest.approx(100.0, abs=0.1)
 
 
-# =============================================================================
-# TEST 2: Constant Acceleration Motion
-# =============================================================================
+# Constant acceleration
 
 
 class TestConstantAcceleration:
@@ -166,9 +162,7 @@ class TestConstantAcceleration:
         assert actual_velocity == pytest.approx(expected_velocity, abs=0.5)
 
 
-# =============================================================================
-# TEST 3: Detection at Close Range
-# =============================================================================
+# Detection at close range
 
 
 class TestDetectionLogic:
@@ -213,9 +207,7 @@ class TestDetectionLogic:
         assert snr(20.0) - snr(40.0) == pytest.approx(40 * np.log10(2), abs=0.05)
 
 
-# =============================================================================
-# TEST 4: Radar Geometry Calculation
-# =============================================================================
+# Radar geometry
 
 
 class TestRadarGeometry:
@@ -263,9 +255,7 @@ class TestRadarGeometry:
         assert geom["radial_velocity_mps"] == pytest.approx(-100.0, abs=1.0)
 
 
-# =============================================================================
-# TEST 5: Simulation Engine Integration
-# =============================================================================
+# The engine as a whole
 
 
 class TestSimulationEngine:
@@ -317,9 +307,7 @@ class TestSimulationEngine:
         assert actual_change == pytest.approx(expected_change, abs=10.0)
 
 
-# =============================================================================
-# TEST 6: Kinematic State
-# =============================================================================
+# Kinematic state
 
 
 class TestKinematicState:
@@ -357,10 +345,6 @@ class TestKinematicState:
         assert len(state.position) == 3
         assert state.position[2] == 0.0
 
-
-# =============================================================================
-# MAIN EXECUTION
-# =============================================================================
 
 if __name__ == "__main__":
     pytest.main([__file__, "-v", "--tb=short"])

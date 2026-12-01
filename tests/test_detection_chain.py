@@ -59,7 +59,7 @@ def _look(engine, position, velocity=(0.0, 0.0, 0.0), rcs=5.0, model=SwerlingMod
 
 
 def test_scanning_beam_limits_the_pulses_and_costs_the_beam_shape_loss():
-    # 1.5 deg beam, 300 Hz, 5 rpm: 15 hits (Skolnik 2001, Sec. 2.6).
+    # 1.5 deg beam, 300 Hz, 5 rpm: 15 hits (Skolnik 2001).
     radar = _radar(prf_hz=300.0, scan_rate_rpm=5.0)
     engine = SimulationEngine(radar, [], pulses_integrated=100, enable_atmospheric=False)
     assert engine.effective_pulses == 15

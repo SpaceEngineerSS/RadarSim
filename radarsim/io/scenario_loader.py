@@ -41,7 +41,7 @@ from radarsim.tracking.tracker import ASSOCIATION_TYPES, FILTER_TYPES
 DEFAULT_JAMMER_ERP_WATTS = 1000.0
 
 # Chaff cloud defaults: blooming within about a second, dispersing over minutes,
-# falling slowly. Reference: Schleher (1999), Sec. 6.4.
+# falling slowly. Reference: Schleher (1999).
 DEFAULT_CHAFF_BLOOM_TIME_S = 1.0
 DEFAULT_CHAFF_DECAY_TIME_S = 120.0
 DEFAULT_CHAFF_FALL_RATE_MPS = 1.0

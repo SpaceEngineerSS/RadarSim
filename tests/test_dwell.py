@@ -32,8 +32,8 @@ C = 299_792_458.0
 # ------------------------------------------------------------ scanning beam
 
 
-def test_hits_per_scan_matches_skolnik_worked_numbers():
-    # Skolnik 2001, Sec. 2.6 example: 1.5 deg beam, 300 Hz PRF, 5 rpm (30 deg/s) -> 15 hits.
+def test_hits_per_scan_worked_by_hand():
+    # 1.5 deg beam, 300 Hz PRF, 5 rpm (30 deg/s): 1.5 x 300 / 30 = 15 hits.
     assert hits_per_scan(np.radians(1.5), 300.0, np.radians(30.0)) == pytest.approx(15.0)
     assert hits_per_scan(np.radians(1.5), 300.0, 0.0) == float("inf")
 
@@ -122,7 +122,7 @@ def test_integration_improvement_lies_between_root_n_and_n():
     for n in (2, 10, 30, 100):
         factor = integration_improvement_factor(n, 1e-6)
         assert np.sqrt(n) < factor < n
-    # Skolnik 2001, Sec. 2.6: ten pulses give roughly 8 dB at Pd 0.5, Pfa 1e-6.
+    # Skolnik 2001: ten pulses give roughly 8 dB at Pd 0.5, Pfa 1e-6.
     assert 10 * np.log10(integration_improvement_factor(10, 1e-6)) == pytest.approx(8.0, abs=0.7)
 
 
@@ -161,7 +161,7 @@ def test_binary_integration_matches_a_pulse_level_monte_carlo(case, snr_db):
 
 
 def test_binary_integration_costs_about_1_5_db_against_ideal_integration():
-    # Skolnik 2001, Sec. 2.6: the double-threshold detector is 1 to 2 dB less efficient.
+    # Skolnik 2001: the double-threshold detector is 1 to 2 dB less efficient.
     n = 16
     m = optimum_binary_m(n)
     assert m == 6

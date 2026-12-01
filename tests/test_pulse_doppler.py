@@ -14,7 +14,6 @@ References:
     - Richards (2005), "Fundamentals of Radar Signal Processing", 2nd Ed.
     - Skolnik (2008), "Radar Handbook", 3rd Ed.
 
-Developed by Mehmet Gümüş (github.com/SpaceEngineerSS)
 """
 
 import numpy as np
@@ -22,10 +21,6 @@ import pytest
 
 from radarsim.signal.antenna_pattern import AntennaPattern
 from radarsim.signal.pulse_doppler import C_LIGHT, PulseDopplerProcessor
-
-# ═══════════════════════════════════════════════════════════════════
-# TEST FIXTURES
-# ═══════════════════════════════════════════════════════════════════
 
 
 @pytest.fixture
@@ -58,9 +53,7 @@ def sband_processor():
     )
 
 
-# ═══════════════════════════════════════════════════════════════════
-# TEST 1: MATCHED FILTER GAIN
-# ═══════════════════════════════════════════════════════════════════
+# Matched filter gain
 
 
 class TestMatchedFilterGain:
@@ -70,7 +63,7 @@ class TestMatchedFilterGain:
     Expected: G_mf = 10·log10(B·T) [dB]
     For B=5MHz, T=10μs: G_mf = 10·log10(50) ≈ 16.99 dB
 
-    Reference: Richards (2005), Eq. 4.6
+    Reference: Richards (2005)
     """
 
     def test_processing_gain_value(self, xband_processor):
@@ -113,9 +106,7 @@ class TestMatchedFilterGain:
         )
 
 
-# ═══════════════════════════════════════════════════════════════════
-# TEST 2: MTI DC NULL (>60 dB SUPPRESSION)
-# ═══════════════════════════════════════════════════════════════════
+# MTI null at zero Doppler
 
 
 class TestMTIDCNull:
@@ -127,7 +118,7 @@ class TestMTIDCNull:
 
     In practice, numerical precision limits null depth to ~300 dB.
 
-    Reference: Richards (2005), Ch. 3.4
+    Reference: Richards (2005)
     """
 
     def test_2pulse_dc_null(self):
@@ -203,9 +194,7 @@ class TestMTIDCNull:
         )
 
 
-# ═══════════════════════════════════════════════════════════════════
-# TEST 3: TARGET LOCALIZATION (±1 BIN)
-# ═══════════════════════════════════════════════════════════════════
+# Target in the right bin
 
 
 class TestTargetLocalization:
@@ -215,7 +204,7 @@ class TestTargetLocalization:
     Place a target at known coordinates and check that the peak
     in the R-D map matches within ±1 bin tolerance.
 
-    Reference: Richards (2005), Ch. 4
+    Reference: Richards (2005)
     """
 
     def test_single_target_range(self, xband_processor):
@@ -327,9 +316,7 @@ class TestTargetLocalization:
         assert rd.velocity_axis_mps[peak[0]] == pytest.approx(expected, abs=bin_width)
 
 
-# ═══════════════════════════════════════════════════════════════════
-# TEST 4: BLIND SPEED CALCULATION
-# ═══════════════════════════════════════════════════════════════════
+# Blind speed calculation
 
 
 class TestBlindSpeed:
@@ -339,7 +326,7 @@ class TestBlindSpeed:
     For X-band (10 GHz), λ=0.03m, PRF=1kHz:
     v_blind = 0.03 × 1000 / 2 = 15 m/s
 
-    Reference: Richards (2005), Eq. 3.16
+    Reference: Richards (2005)
     """
 
     def test_xband_blind_speed(self, xband_processor):
@@ -364,16 +351,14 @@ class TestBlindSpeed:
         assert abs(sband_processor.blind_speeds_mps[0] - expected) < 0.05
 
 
-# ═══════════════════════════════════════════════════════════════════
-# TEST 5: ANTENNA PATTERN
-# ═══════════════════════════════════════════════════════════════════
+# Antenna pattern
 
 
 class TestAntennaPattern:
     """
     Verify antenna pattern calculations.
 
-    Reference: Skolnik (2008), Ch. 9
+    Reference: Skolnik (2008)
     """
 
     def test_boresight_gain(self):
@@ -403,9 +388,7 @@ class TestAntennaPattern:
         assert g0 > g1 > g5, "Gain must decrease with angle"
 
 
-# ═══════════════════════════════════════════════════════════════════
-# TEST 6: INTEGRATION (R-D MAP STRUCTURE)
-# ═══════════════════════════════════════════════════════════════════
+# Shape of the range-Doppler map
 
 
 class TestRangeDopplerMap:

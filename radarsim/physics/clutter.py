@@ -1,17 +1,26 @@
 """
-Surface and Volume Clutter Models
+Surface and rain clutter.
 
-Implements ground, sea, and weather clutter models for radar simulation.
-Uses statistical distributions (Weibull, K-distribution, Log-Normal) for
-realistic clutter generation.
+Mean reflectivity of land (constant gamma, and Oh's model for bare soil) and
+sea (the NRL model), the area of the resolution cell, rain reflectivity, the
+clutter seen through the elevation pattern, the improvement factor of an MTI
+canceller, and the false-alarm probability of a threshold set for noise when
+the cell holds Weibull or K-distributed clutter.
 
 References:
-    - Sekine & Mao, "Weibull Radar Clutter", Peter Peregrinus, 1990
-    - Ward, "Compound Representation of High Resolution Sea Clutter",
-      Electronics Letters, Vol. 17, 1981
-    - Marshall & Palmer, "The Distribution of Raindrops with Size",
-      Journal of Meteorology, Vol. 5, 1948
-    - Skolnik, "Radar Handbook", 3rd Ed., Chapter 5
+    Oh, Y., Sarabandi, K. & Ulaby, F. T., "An Empirical Model and an Inversion
+        Technique for Radar Scattering from Bare Soil Surfaces", IEEE Trans.
+        Geoscience and Remote Sensing, Vol. 30, No. 2, 1992
+    Gregers-Hansen, V. & Mital, R., "An Improved Empirical Model for Radar Sea
+        Clutter Reflectivity", IEEE Trans. Aerospace and Electronic Systems,
+        Vol. 48, No. 4, 2012
+    Sekine, M. & Mao, Y., "Weibull Radar Clutter", Peter Peregrinus, 1990
+    Ward, K., Tough, R. & Watts, S., "Sea Clutter: Scattering, the K
+        Distribution and Radar Performance", 2nd Ed., IET, 2013
+    Marshall, J. S. & Palmer, W. M., "The Distribution of Raindrops with Size",
+        Journal of Meteorology, Vol. 5, 1948
+    Skolnik, M. I. (ed.), "Radar Handbook", 3rd Ed., McGraw-Hill, 2008
+    Nathanson, F. E., "Radar Design Principles", 2nd Ed., 1999
 """
 
 import functools
@@ -108,13 +117,7 @@ def _clutter_false_alarm_probability(
 
 
 class ClutterModel:
-    """
-    Surface and Volume Clutter Models
-
-    Provides realistic clutter RCS generation for radar simulation.
-
-    Reference: Skolnik, "Radar Handbook", 3rd Ed., Chapter 5
-    """
+    """Clutter reflectivity, cell sizes and statistics, as static methods."""
 
     @staticmethod
     def ground_clutter_sigma0(
@@ -272,7 +275,7 @@ class ClutterModel:
         Surface area that contributes clutter to one resolution cell [m^2].
 
         Pulse-limited (the usual case at low grazing angles): a strip of width
-        R theta_az and depth (c tau / 2) sec(psi) (Skolnik 2008, Ch. 7). When
+        R theta_az and depth (c tau / 2) sec(psi) (Skolnik 2008). When
         the elevation beam's footprint is the shorter of the two, the cell is the
         beam's elliptical footprint, pi/4 times the product of its axes.
         """
@@ -311,7 +314,7 @@ class ClutterModel:
         two-way Gaussian pattern, whose angular standard deviation is
         theta_3 / (4 sqrt(ln 2)) = 0.30 theta_3, the spread is
         sigma_v = 0.30 v theta_3 |sin(alpha)|, i.e. sigma_f = 0.6 (v / lambda)
-        theta_3 sin(alpha) (Skolnik 2001, Sec. 3.7). The mean Doppler of the
+        theta_3 sin(alpha) (Skolnik 2001). The mean Doppler of the
         clutter is assumed removed (TACCAR).
         """
         angular_std = azimuth_beamwidth_rad / (4.0 * np.sqrt(np.log(2.0)))
@@ -325,7 +328,7 @@ class ClutterModel:
 
         ``amplitude_shape`` is the Weibull shape of the amplitude (2 = Rayleigh);
         the power then has shape c/2 and P = exp(-(T Gamma(1 + 2/c))^(c/2))
-        (Sekine & Mao, "Weibull Radar Clutter", 1990, Ch. 2).
+        (Sekine & Mao, "Weibull Radar Clutter", 1990).
         """
         from scipy.special import gamma as gamma_func
 
@@ -337,7 +340,7 @@ class ClutterModel:
         """
         Probability that K-distributed clutter power exceeds ``threshold_over_mean``
         times its mean: P = 2 (nu T)^(nu/2) K_nu(2 sqrt(nu T)) / Gamma(nu)
-        (Ward, Tough & Watts, "Sea Clutter", 2nd Ed., 2013, Ch. 6; single pulse).
+        (Ward, Tough & Watts, "Sea Clutter", 2nd Ed., 2013; single pulse).
         """
         from scipy.special import gammaln, kve
 
@@ -397,7 +400,7 @@ class ClutterModel:
         log10(nu) = (2/3) log10(psi_deg) + (5/8) log10(A_c) - k_pol, with A_c the
         cross-range cell width [m] and k_pol = 1.39 (VV) or 2.09 (HH); swell
         direction term omitted. Empirical fit for 0.1 deg < psi < 10 deg at
-        I band with 4.2 m range resolution (Ward, Tough & Watts 2013, Ch. 3).
+        I band with 4.2 m range resolution (Ward, Tough & Watts 2013).
         """
         k_pol = 1.39 if polarization.upper() == "VV" else 2.09
         psi_deg = float(np.clip(np.degrees(grazing_angle_rad), 0.1, 10.0))
@@ -551,7 +554,7 @@ class ClutterModel:
         Returns:
             Volume clutter RCS [m²]
 
-        Reference: Richards (2005), Eq. 2.61; Skolnik (2008), Sec. 7.4
+        Reference: Richards (2005); Skolnik (2008)
         """
         if elevation_beamwidth_rad is None:
             elevation_beamwidth_rad = beamwidth_rad
@@ -578,8 +581,8 @@ class ClutterModel:
         floored at the one-way sidelobe level. Used to weight surface clutter that
         enters through the elevation pattern when the beam points at the target.
 
-        Reference: Skolnik (2008), Sec. 7.3 (clutter through the antenna pattern);
-        Barton (2005), Eq. 3.2.6 (Gaussian beam)
+        Reference: Skolnik (2008) (clutter through the antenna pattern);
+        Barton (2005) (Gaussian beam)
         """
         if elevation_beamwidth_rad <= 0.0:
             raise ValueError("elevation_beamwidth_rad must be positive")
@@ -605,8 +608,8 @@ class ClutterModel:
             double canceller  I = 2 (f_r / 2πσ_c)⁴
         combined with the coherent-system stability limit as 1/I = 1/I_c + 1/I_s.
 
-        Reference: Skolnik (2008), Radar Handbook 3rd Ed., Eqs. 2.41-2.42;
-        Nathanson (1999), Table 7.5 for σ_v
+        Reference: Skolnik (2008), Radar Handbook 3rd Ed.;
+        Nathanson (1999) for σ_v
         """
         if canceller_order not in (1, 2):
             raise ValueError("canceller_order must be 1 or 2")

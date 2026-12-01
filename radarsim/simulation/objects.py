@@ -166,7 +166,7 @@ def _update_kinematics_ca(
     v_new = v + a*dt
     a_new = a (unchanged)
 
-    Reference: Bar-Shalom, Eq. 6.2.1-3
+    Reference: Bar-Shalom
 
     Args:
         pos: Current position [x, y, z]
@@ -193,7 +193,7 @@ def _update_kinematics_ct(
     ``turn_rate_rad_s`` is the heading rate, positive clockwise (right turn), matching
     the azimuth convention. Vertical motion is constant velocity.
 
-    Reference: Bar-Shalom, Li & Kirubarajan (2001), Sec. 11.7.1, Eq. 11.7.1-4
+    Reference: Bar-Shalom, Li & Kirubarajan (2001)
     """
     # Bar-Shalom's Omega is counter-clockwise in the x-y plane.
     omega = -turn_rate_rad_s
@@ -480,7 +480,7 @@ class Target:
 
         Chaff: (1 - exp(-t/tau_bloom)) * exp(-t/tau_decay), the cloud blooming
         as dipoles separate and decaying as it disperses and falls out.
-        Reference: Schleher (1999), Sec. 6.4.
+        Reference: Schleher (1999).
         """
         factor = 1.0
         if self.rcs_bloom_time_s > 0.0:

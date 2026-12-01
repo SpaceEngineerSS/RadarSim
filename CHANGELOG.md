@@ -2,6 +2,135 @@
 
 RadarSim follows [Semantic Versioning](https://semver.org/). Dates use ISO 8601.
 
+## [5.0.0] - unreleased
+
+The detection chain is rebuilt around the dwell of a scanning radar, the tracker
+knows how good each plot is, and the parts of the code that were never reachable
+from a scenario (radar networks, SAR and ISAR, the extended Kalman filter, phase
+codes) are either connected or gone. Results differ from 4.0 for most scenarios;
+*Migrating from 4.x* lists the keys that give the old behaviour back.
+
+### Breaking changes
+
+- Python 3.10 to 3.13. Python 3.9 is no longer supported.
+- Noise power is k·Ts·B with Ts = Ta + T0·(F − 1). `receiver.system_temperature_k`
+  is read as `antenna_temperature_k`; at 290 K the two agree.
+- A smooth-Earth horizon, range ambiguity, eclipsing, beam-shape loss and false
+  alarms are on by default. The number of pulses integrated is limited to the
+  hits the beam delivers, θ·PRF/ω.
+- `simulation.mti.threshold_mps` is ignored: the canceller has its real response,
+  with blind speeds at multiples of λ·PRF/2.
+- Targets have the same RCS from every side unless the scenario gives
+  `rcs_aspect`. The unsourced broadside weighting of 4.0 is gone.
+- The scenario `f16_vs_sa6` is now `escort_jamming` and the objects of the
+  built-in scenarios carry generic names. The old name still opens it.
+- Recordings are format 2 (HDF5 tables of what the displays were shown). Format 1
+  files of 4.x still open; they can no longer be written.
+- `h5py` is an optional dependency: `pip install "radarsim[recording]"` (the
+  `gui` extra includes it).
+- Removed from the library: `radarsim.simulation.recorder`, `AdvancedSARISAR`
+  (now `SarProcessor`, `rda_vectorized` is `range_doppler_focus`), the omega-k
+  and chirp-scaling stubs, `RadarWaveforms` and `WaveformType` (use
+  `pulse_samples`, `phase_code`, `matched_filter`), `DetectionMetrics`,
+  `inject_into_cpi`, every `validate_*` function and `__main__` self-test,
+  `calculate_pd_vs_range`, `generate_roc_curves`, `calculate_max_range`,
+  `SwerlingRCS.get_pdf` and `get_fluctuation_loss`, `TerrainMap.get_terrain_profile`,
+  `ReplayLoader.get_snr_history` and `get_detection_stats`, and
+  `radarsim.ui.main_window.APP_VERSION` (use `radarsim.__version__`).
+- `ExtendedKalmanFilter` is the update on range and azimuth only
+  (`update(state, ground_range_m, azimuth_rad, range_sigma_m, azimuth_sigma_rad)`);
+  its own prediction, SNR-adaptive noise and coasting logic are gone. The
+  tracker predicts with the constant-velocity filter.
+
+### Detection
+
+- One dwell: hits per scan, beam-shape loss, the elevation pattern (stacked
+  beams, a pencil beam or cosecant-squared), eclipsing and the minimum range,
+  range ambiguity with an event when an echo is folded, and optional ambiguity
+  resolution up to an instrumented range.
+- Horizon of the 4/3 Earth without terrain; gaseous absorption integrated along
+  the slant path through the ITU-R P.835 reference atmosphere; optional two-ray
+  multipath with Fresnel reflection, roughness and divergence.
+- MTI canceller of one or two delays with its velocity response and an optional
+  staggered PRF. Clutter is weighted by the integration gain it does not get.
+- Non-coherent or binary (M-of-N) integration.
+- CFAR loss for the pulses of the dwell. Noise false alarms as Poisson plots over
+  the cells the beam examined; optionally the false alarms of Weibull or
+  K-distributed clutter.
+- Noise jamming summed over all jammers through main lobe and sidelobes, so a
+  stand-off jammer screens other aircraft. False targets of a DRFM, chaff and
+  decoys make plots and reach the tracker.
+- Azimuth pattern: Gaussian, uniform or Taylor n-bar.
+- RCS from an aspect profile, a table over frequency, or the exact conducting
+  sphere.
+- Barker and Frank phase codes as `radar.modulation`, with their Doppler loss.
+- Swerling 3 and 4 detection probability from an exact series; small
+  probabilities were up to 1 % off before.
+- Fixed: Pd overflow for masked targets with many pulses; `engine.seed = n` did
+  nothing; detections made between two display frames were lost; clutter models
+  outside their validity range raised inside `step()`.
+
+### Tracking
+
+- A plot carries the covariance of its range and azimuth measurement, converted
+  without bias. Accuracy follows the SNR and the bandwidth.
+- Filters: Kalman on converted measurements, extended Kalman on range and
+  azimuth, or an interacting multiple model of constant velocity and coordinated
+  turn (`simulation.tracker.filter`).
+- M-of-N confirmation, a track quality figure, height where the radar measures
+  elevation, and probabilistic data association as an alternative to nearest
+  neighbour (`simulation.tracker.association`).
+- OSPA distance and tracking-accuracy runs in `radarsim.simulation.analysis`.
+
+### Radar networks and imaging
+
+- `radars:` lists several radars on one scene. Each has its own receiver, noise
+  and tracker; tracks are exchanged over a delayed link, paired and combined by
+  covariance intersection, and noise jammers are located by crossing bearings.
+- Tools › Imaging: ISAR of the selected object from its real change of aspect,
+  and stripmap SAR of a patch of ground.
+
+### Scenarios
+
+- Waypoint routes with a load factor for the turns (`waypoints`, `load_factor_g`).
+- New scenario `radar_network`.
+
+### Interface
+
+- PPI: wheel zoom about the cursor, drag to pan, range scale presets, a measuring
+  line, cursor readout, labels that avoid each other, selectable tracks, a track
+  table, false plots and other radars of a network.
+- Scenario editor: drag objects and velocity vectors, draw routes, undo and redo.
+- A-scope from the engine's range profile; B-scope, RHI and 3-D views with
+  labels, selection and tracks; range-Doppler map from the radar's own waveform
+  with clutter, jamming and false echoes.
+- Tracking accuracy panel (OSPA over repeated runs); events worded in the
+  interface language; light theme; scope image export as PNG or SVG; session
+  settings remembered.
+- Fixed: a stop requested before the simulation thread had started was lost and
+  the thread ran on; number fields were blank under the style sheet; R restarted
+  without asking; wheel changed settings while scrolling.
+
+### Tooling
+
+- `radarsim --headless ... --record FILE.h5`; reports and headless output cover
+  radar networks.
+- Tests: closed forms for Pd, property-based tests, schema, reports, recordings;
+  coverage of the core package is measured in CI with a floor of 85 %.
+
+### Migrating from 4.x
+
+1. To compare with 4.0 results, switch the new effects off one at a time:
+   `simulation.earth_curvature: false`, `simulation.false_alarms: false`,
+   `radar.resolve_range_ambiguity: true`, and give `pulses_integrated: 1`.
+2. Replace `mti.threshold_mps` by nothing; check the first blind speed
+   λ·PRF/2 against your targets and add `radar.prf_stagger` if it matters.
+3. If a scenario relied on the broadside RCS weighting, add
+   `rcs_aspect: fighter` (or a table) to those targets.
+4. Rename `receiver.system_temperature_k` to `antenna_temperature_k`.
+5. Code that used `AdvancedSARISAR`, `RadarWaveforms` or the recorder: see the
+   list under *Breaking changes*.
+
 ## [4.0.0] - 2026-10-13
 
 A rebuild of the simulator around a correct detection loop, a new desktop interface
@@ -56,78 +185,32 @@ conventions changed, so this is a major release; see *Migrating from 3.x* below.
 
 ## [3.0.1] - 2026-09-30
 
-Patch release resolving scenario execution edge cases, dynamic parameter synchronization, and command-line scenario loading.
-
-### Fixed
-- **Phosphor Persistence Rendering Freeze:** Replaced on-the-fly QPainter brush creation with a pre-cached discrete brush palette in PPI Scope and B-Scope, eliminating GUI freezing at startup and speeding up phosphor updates from 117 ms to 0.5 ms.
-- **Sub-1GHz Attenuation Safety:** Guarded ITU-R P.676 atmospheric absorption and ITU-R P.838 rain attenuation for frequencies below 1.0 GHz, returning 0.0 dB rather than raising an out-of-domain exception. Resolves crashes in `stealth_deep_penetration.yaml`.
-- **Terrain Type Normalization:** Added `"mountain"` alias and normalization in `ClutterModel.ground_clutter_sigma0` to match scenario specifications. Resolves crash in `mountain_ambush.yaml`.
-- **Dynamic Radar Parameter Synchronization:** Converted `SimulationEngine._radar_params` to a real-time property synchronized with `self.radar`, ensuring GUI frequency/power slider changes immediately affect SNR and detection calculations.
-- **Windows Console Encoding:** Replaced Unicode arrow and lambda characters in console logging to prevent `UnicodeEncodeError` on CP1252/CP1254 environments.
-
-### Added
-- **Scenario-Bundled Distribution:** Bundled the `scenarios/` directory in release ZIP/TAR.GZ archives so standalone executables have immediate access to all 10 scenario definitions.
-- **Built-in Scenarios Menu:** Added `File > ⚡ Built-in Scenarios` menu for instant one-click scenario launching without manual file browsing.
-- **Command-Line Scenario Loading:** `python run_gui.py [scenario_path]` and `radarsim [scenario_path]` now accept a scenario YAML/JSON file path directly on startup.
-- **GUI File Filter:** Added `*.json` to `QFileDialog` scenario open filter alongside `*.yaml`/`*.yml`.
-- **Public API:** Added `MainWindow.load_scenario(filepath)` for modular and programmatic scenario loading.
-- **Automated Scenario Verification:** Added regression test executing multi-step simulation on all distributed scenarios.
+Fixes for scenario loading and running: rendering stalls on the PPI and B-scope,
+attenuation below 1 GHz, the `mountain` terrain type, radar settings that did not
+reach a running simulation, and console encoding on Windows. Scenarios ship with
+the desktop builds and can be given on the command line.
 
 ## [3.0.0] - 2026-08-20
 
-This release replaces several approximate or placeholder paths with physically traceable implementations. It is a major release because signal-array shapes and calibration, tracking/fusion semantics, imaging behaviour, package metadata, and removed modules can affect existing callers.
-
-### Physics and detection
-
-- Corrected monostatic link-budget, thermal-noise, atmospheric/rain, polarization, Albersheim, Swerling, and seeded validation behaviour.
-- Added validated Oh 1992 bare-soil and NRL 2012 sea-reflectivity models with documented domains.
-- Added resolution-cell surface area, signal-to-noise-plus-clutter, Weibull/K clutter, and rain-volume calculations.
-- Added aggregate receiver input-power accounting and a circular-complex Gaussian hard-limiter/Bussgang distortion diagnostic.
-
-### Signal processing
-
-- Rebuilt pulse-Doppler acquisition around delayed complex LFM samples, linear matched filtering, fast/slow-time phase, physical axes, ambiguity metadata, window coherent gain, and equivalent noise bandwidth.
-- Calibrated CA, GO, SO, and OS one-dimensional CFAR thresholds and added true rectangular two-dimensional CA-CFAR.
-- Reworked stripmap SAR raw-data generation and range-Doppler focusing with non-circular fractional RCMC and calibrated coordinates.
-- Reworked ISAR compression, zero-filled profile alignment, and angular-rate cross-range mapping.
-- Omega-k and chirp-scaling entry points now explicitly report that they are unavailable instead of returning another algorithm’s result.
-
-### Tracking and fusion
-
-- Added NIS/chi-square gating, globally optimal Hungarian assignment, consecutive confirmation, exact coast/delete timing, and simulation timestamps.
-- Replaced explicit covariance inversions with stable solves and Joseph-form updates where applicable.
-- Added latency-aware constant-velocity timestamp alignment and joint multi-estimate covariance intersection.
-- Separated independent-Gaussian information fusion from unknown-correlation covariance intersection.
-
-### ECM and simulation
-
-- Added validated DRFM configuration, capture/pull/hold timing, RGPO/VGPO bounds, non-wrapping CPI injection, and radar-relative false-target placement.
-- Corrected exact SJNR combination and receiver saturation propagation into detection diagnostics.
-- Extended scenario round trips for receiver full scale, pulse integration, ground-surface parameters, and DRFM controls.
-
-### Desktop, packaging, and documentation
-
-- Unified the installed `radarsim` and source `run_gui.py` entry points on PySide6.
-- Wired target-inspector probability of detection to the simulation’s Swerling calculation and corrected SAR display normalization and metrics.
-- Removed obsolete optional modules and binary assets; RadarSim has no remote-service dependency.
-- Added UI smoke tests, strict lint/test/security/package CI, and tag-driven multi-platform PyInstaller release builds.
-- Replaced legacy phase notes with model equations, limitations, methodology, architecture, user guide, primary references, and release notes.
-
-### Verification
-
-- 341 automated tests across supported Python versions.
-- Ruff source/test lint, Bandit medium/high-severity scan, package build, Sphinx warnings-as-errors build, and offscreen PySide6 smoke coverage.
+Several approximate paths were replaced: the link budget and noise, Swerling and
+Albersheim detection, Oh-1992 soil and NRL sea reflectivity, resolution-cell
+clutter, a receiver limiter, the pulse-Doppler chain from complex samples,
+calibrated CFAR thresholds, stripmap SAR and ISAR focusing, chi-square gating
+with Hungarian assignment, covariance intersection, and DRFM timing. The desktop
+entry points were unified on PySide6.
 
 ## [2.4.0] - 2026-05-11
 
-- Added initial SAR/ISAR, multi-radar fusion, DRFM/ECCM, EKF, and pulse-Doppler modules.
-- Added PySide6 scientific displays and scenario examples.
-- Several algorithms from this line were revised or removed in 3.0.0; use the 2.4.0 tag for historical behaviour.
+First versions of SAR/ISAR, multi-radar fusion, DRFM, the EKF and pulse-Doppler
+processing. Much of this line was revised or removed in 3.0.0.
 
 ## [1.0.0] - 2025-12-23
 
-- Initial open-source radar equation, target simulation, tracking, ECM, visualization, and export release.
+First public release: radar equation, target simulation, tracking, ECM,
+displays and export.
 
+[5.0.0]: https://github.com/SpaceEngineerSS/RadarSim/releases/tag/v5.0.0
+[4.0.0]: https://github.com/SpaceEngineerSS/RadarSim/releases/tag/v4.0.0
 [3.0.1]: https://github.com/SpaceEngineerSS/RadarSim/releases/tag/v3.0.1
 [3.0.0]: https://github.com/SpaceEngineerSS/RadarSim/releases/tag/v3.0.0
 [2.4.0]: https://github.com/SpaceEngineerSS/RadarSim/releases/tag/v2.4.0

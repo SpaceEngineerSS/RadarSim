@@ -20,7 +20,7 @@ carried forward with updated geometry. With 30 targets this keeps a step near 1 
 
 ## SNR of one look
 
-Receiver-input SNR from the monostatic radar equation (Skolnik 2008, eq. 2.6):
+Receiver-input SNR from the monostatic radar equation (Skolnik 2008):
 
 \[
 \mathrm{SNR}_{in} = \frac{P_t G^2 \lambda^2 \bar\sigma}{(4\pi)^3 R^4 \, k T_0 F B \, L_s L_a}
@@ -29,7 +29,7 @@ Receiver-input SNR from the monostatic radar equation (Skolnik 2008, eq. 2.6):
 with \(\bar\sigma\) the aspect-weighted *mean* RCS, \(L_s\) the system losses and
 \(L_a\) the two-way propagation loss. The matched filter adds the time-bandwidth gain
 \(G_c = \max(1, \tau B)\) for the signal only. Noise, noise jamming and clutter are
-combined after the matched filter as inverse SNR terms (Richards 2005, §2.4, §4.6):
+combined after the matched filter as inverse SNR terms (Richards 2005):
 
 \[
 \mathrm{SINR} = \left( \frac{1}{G_c\,\mathrm{SNR}_{in}} + \frac{J/S}{G_c}
