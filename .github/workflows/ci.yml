@@ -31,7 +31,6 @@ jobs:
       - run: python -m ruff check .
       - run: python -m mypy radarsim
       - run: python -m bandit -q -r radarsim -ll
-      - run: python tools/i18n_check.py tr
 
   test:
     runs-on: ${{ matrix.os }}
@@ -66,6 +65,9 @@ jobs:
       - name: Tests with coverage of the core package
         if: ${{ matrix.os == 'ubuntu-latest' && matrix.python-version == '3.12' }}
         run: python -m pytest --cov=radarsim --cov-report=term --cov-report=xml
+      - name: Every string of the interface has a translation
+        if: ${{ matrix.os == 'ubuntu-latest' && matrix.python-version == '3.12' }}
+        run: python tools/i18n_check.py tr
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ matrix.os == 'ubuntu-latest' && matrix.python-version == '3.12' }}
         with:
