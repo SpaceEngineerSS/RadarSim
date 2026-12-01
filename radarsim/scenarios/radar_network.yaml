@@ -1,0 +1,98 @@
+# Two search radars 60 km apart, a stand-off jammer and two aircraft.
+#
+# A noise jammer denies each radar the range of the jammer and leaves it a
+# bearing: a strobe on the display. One strobe is a line; the strobes of the two
+# sites cross at the jammer. The baseline of 60 km seen from 110 km subtends
+# about 30 deg, so the fix is good across the line of sight and several times
+# worse along it.
+#
+# The two aircraft are tracked by both sites. The fusion centre pairs the
+# tracks and shows one per aircraft. Covariance intersection claims no more
+# accuracy than the better site has: both sites tracked the same manoeuvres, so
+# their errors are not independent and averaging them as if they were would be
+# optimistic.
+
+scenario:
+  name: "Radar network"
+  description: "Two search radars locate a stand-off jammer by crossing bearings and fuse their tracks"
+  duration_seconds: 120
+  update_rate_hz: 20
+
+radars:
+  - name: "North site"
+    frequency_hz: 3.0e9
+    power_watts: 400000
+    prf_hz: 1100             # unambiguous to 136 km
+    pulse_width_s: 6.5e-6    # 13:1 compression in a 2 MHz receiver
+    scan_rate_rpm: 10
+    antenna:
+      gain_db: 40
+      beamwidth_az_deg: 1.4
+      beamwidth_el_deg: 4.0
+      sidelobe_db: -28
+    receiver:
+      noise_figure_db: 3.0
+      bandwidth_hz: 2.0e6
+    position: {x_m: 0, y_m: 30000, z_m: 40}
+
+  - name: "South site"
+    frequency_hz: 3.1e9
+    power_watts: 400000
+    prf_hz: 1100
+    pulse_width_s: 6.5e-6
+    scan_rate_rpm: 10
+    antenna:
+      gain_db: 40
+      beamwidth_az_deg: 1.4
+      beamwidth_el_deg: 4.0
+      sidelobe_db: -28
+    receiver:
+      noise_figure_db: 3.0
+      bandwidth_hz: 2.0e6
+    position: {x_m: 0, y_m: -30000, z_m: 40}
+
+network:
+  link_delay_ms: 200
+
+targets:
+  - name: "Stand-off jammer"
+    affiliation: "hostile"
+    type: "aircraft"
+    rcs_m2: 20
+    swerling_model: 1
+    initial_position: {x_m: 110000, y_m: 8000, z_m: 9000}
+    velocity: {vx_mps: 0, vy_mps: -120, vz_mps: 0}   # one leg of its racetrack
+    has_ecm: true
+    ecm_type: "noise_barrage"
+    ecm_power_watts: 300
+    ecm_bandwidth_hz: 200.0e6
+
+  - name: "Striker 1"
+    affiliation: "hostile"
+    type: "fighter"
+    rcs_m2: 3.0
+    swerling_model: 1
+    initial_position: {x_m: 75000, y_m: 20000, z_m: 6000}
+    velocity: {vx_mps: -230, vy_mps: -40, vz_mps: 0}
+
+  - name: "Striker 2"
+    affiliation: "hostile"
+    type: "fighter"
+    rcs_m2: 3.0
+    swerling_model: 1
+    initial_position: {x_m: 70000, y_m: -25000, z_m: 6500}
+    velocity: {vx_mps: -220, vy_mps: 30, vz_mps: 0}
+
+environment:
+  temperature_c: 15
+  pressure_hpa: 1013.25
+  water_vapor_gpm3: 7.5
+  terrain_type: "rural"
+
+simulation:
+  enable_atmospheric_loss: true
+  pfa: 1.0e-6
+  pulses_integrated: 16
+  seed: 7
+  tracker:
+    process_noise_mps2: 3   # aircraft on steady courses

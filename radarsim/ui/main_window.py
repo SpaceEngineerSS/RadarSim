@@ -58,7 +58,7 @@ from .views.ppi import PPIView
 from .views.range_doppler import RangeDopplerView
 from .views.rhi import RHIView
 from .views.tactical3d import Tactical3DView
-from .widgets import ToastHost, caption
+from .widgets import ChoiceBox, ToastHost, caption
 
 logger = logging.getLogger(__name__)
 
@@ -111,12 +111,32 @@ class HeaderStrip(QFrame):
         self.mode.setProperty("role", "badge")
         self.mode.setFixedHeight(20)
         layout.addWidget(self.mode, 0, Qt.AlignmentFlag.AlignVCenter)
+        # Shown only when the scenario has several radars.
+        self.radar_choice = ChoiceBox([])
+        self.radar_choice.setToolTip(tr("Radar on display"))
+        self.radar_choice.setAccessibleName(tr("Radar on display"))
+        self.radar_choice.setVisible(False)
+        layout.addWidget(self.radar_choice, 0, Qt.AlignmentFlag.AlignVCenter)
         layout.addStretch()
         self.status = caption("", "faint")
         layout.addWidget(self.status)
         self.clock = QLabel("T+00:00:00")
         self.clock.setProperty("role", "value")
         layout.addWidget(self.clock)
+
+    def set_radars(self, names, viewed: int) -> None:
+        """List the radars of a network; hide the choice for a single radar."""
+        box = self.radar_choice
+        current = [box.itemText(i) for i in range(box.count())]
+        if current != list(names):
+            box.blockSignals(True)
+            box.clear()
+            for index, name in enumerate(names):
+                box.addItem(name, index)
+            box.blockSignals(False)
+        box.setVisible(len(names) > 1)
+        if names and box.currentIndex() != viewed and not box.view().isVisible():
+            box.set_data_silent(viewed)
 
     def set_mode(self, mode: str) -> None:
         self.mode.setText(tr(mode.upper()))
@@ -363,6 +383,7 @@ class MainWindow(QMainWindow):
         t.seek_requested.connect(c.seek)
         t.exit_replay.connect(lambda: c.close_replay())
         self.editor_badge.clicked.connect(lambda: self.editor_action.trigger())
+        self.header.radar_choice.chosen.connect(self._select_radar)
         self.add_object_button.toggled.connect(self._place_mode)
 
     # ------------------------------------------------------------ simulation
@@ -410,6 +431,16 @@ class MainWindow(QMainWindow):
         if self._confirm_discard():
             self.controller.load_scenario(path)
 
+    def _select_radar(self, index) -> None:
+        if index is None:
+            return
+        self.controller.select_radar(int(index))
+        # Plots and afterglow belong to the radar that made them.
+        for view in self.views.values():
+            view.reset()
+        self._fit_pending = True
+        self.controller.refresh()
+
     def _on_frame(self, frame: FrameState) -> None:
         self._frame_received = time.perf_counter()
         if frame.events:
@@ -455,6 +486,8 @@ class MainWindow(QMainWindow):
         if now - getattr(self, "_last_slow", 0.0) < 0.2:
             return
         self._last_slow = now
+        network = frame.network
+        self.header.set_radars(network.names if network else (), network.viewed if network else 0)
         self.objects.update_frame(frame)
         self.inspector.update_frame(frame)
 

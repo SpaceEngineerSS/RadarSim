@@ -207,8 +207,9 @@ class SimulationController(QObject):
             engine.targets = [t for t in engine.targets if t.target_id != target_id]
             engine.state.remove_target(target_id)
             engine._initial_target_states.pop(target_id, None)
-            engine._last_looks.pop(target_id, None)
-            engine.pending_looks.pop(target_id, None)
+            for member in engine.network_engines:
+                member._last_looks.pop(target_id, None)
+                member.pending_looks.pop(target_id, None)
 
         self.submit(apply)
         self._set_dirty(True)
@@ -346,6 +347,7 @@ class SimulationController(QObject):
         names = {"beamwidth_az_rad": "beamwidth_rad"}
 
         def apply(engine):
+            engine = engine.viewed_engine  # the radar on display
             radar = engine.radar
             before = {key: getattr(radar, names.get(key, key)) for key in values}
             for key, value in values.items():
@@ -359,15 +361,26 @@ class SimulationController(QObject):
     def set_engine(self, **values) -> None:
         """Set engine attributes by name (clutter_enabled, mti_enabled, ...)."""
 
-        def apply(engine):
-            before = {key: getattr(engine, key) for key in values}
-            for key, value in values.items():
-                setattr(engine, key, value)
-            self._undo_if_invalid(
-                engine, lambda: [setattr(engine, k, v) for k, v in before.items()]
-            )
+        def apply(leader):
+            # Weather, ground and processing are set for every radar of a network.
+            for engine in leader.network_engines:
+                before = {key: getattr(engine, key) for key in values}
+                for key, value in values.items():
+                    setattr(engine, key, value)
+                self._undo_if_invalid(
+                    engine, lambda e=engine, b=before: [setattr(e, k, v) for k, v in b.items()]
+                )
 
         self.submit(apply)
+
+    def select_radar(self, index: int) -> None:
+        """Show the network through another of its radars."""
+
+        def apply(engine):
+            engine.view_index = int(index)
+
+        self.submit(apply)
+        self.settings_changed.emit()
 
     def _undo_if_invalid(self, engine, undo: Callable) -> None:
         """Runs on the simulation thread right after a setting was applied."""
@@ -387,7 +400,9 @@ class SimulationController(QObject):
         self.submit(lambda engine: engine.set_ecm_mode(active, technique))
 
     def set_pulse_doppler(self, enabled: bool, mti_order: int = 0) -> None:
-        self.submit(lambda engine: engine.set_pulse_doppler_mode(enabled, 64, None, mti_order))
+        self.submit(
+            lambda engine: engine.viewed_engine.set_pulse_doppler_mode(enabled, 64, None, mti_order)
+        )
         self.settings_changed.emit()
 
     def set_include_rd_map(self, include: bool) -> None:

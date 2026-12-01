@@ -18,6 +18,50 @@ _POSITION = {"x_m": None, "y_m": None, "z_m": None}
 _VELOCITY = {"vx_mps": None, "vy_mps": None, "vz_mps": None}
 _ACCELERATION = {"ax_mps2": None, "ay_mps2": None, "az_mps2": None}
 
+_RADAR: Dict[str, Any] = {
+    "name": None,
+    "type": None,  # informational (e.g. "phased_array")
+    "frequency_hz": None,
+    "power_watts": None,
+    "prf_hz": None,
+    "pulse_width_s": None,
+    "prf_stagger": None,
+    "resolve_range_ambiguity": None,
+    "instrumented_range_km": None,
+    "scan_rate_rpm": None,  # pre-4.0 place of antenna.scan_rate_rpm
+    "system_losses_db": None,
+    "antenna": {
+        "gain_db": None,
+        "beamwidth_az_deg": None,
+        "beamwidth_el_deg": None,
+        "polarization_tilt_deg": None,
+        "sidelobe_db": None,
+        "scan_type": None,
+        "scan_rate_rpm": None,
+        "scan_rate_deg_s": None,
+        "sector_az_min_deg": None,
+        "sector_az_max_deg": None,
+        "scan_speed_deg_s": None,
+        "stare_azimuth_deg": None,
+        "pattern": None,
+        "elevation_pattern": None,
+        "elevation_boresight_deg": None,
+        "elevation_min_deg": None,
+        "elevation_max_deg": None,
+    },
+    "receiver": {
+        "noise_figure_db": None,
+        "bandwidth_hz": None,
+        "antenna_temperature_k": None,
+        "system_temperature_k": None,  # name used before 5.0
+        "full_scale_dbm": None,
+        "dynamic_range_db": None,
+    },
+    "position": _POSITION,
+    "height_above_terrain_m": None,
+    "velocity": _VELOCITY,
+}
+
 SCHEMA: Dict[str, Any] = {
     "scenario": {
         "name": None,
@@ -26,49 +70,11 @@ SCHEMA: Dict[str, Any] = {
         "update_rate_hz": None,
         "seed": None,
     },
-    "radar": {
-        "name": None,
-        "type": None,  # informational (e.g. "phased_array")
-        "frequency_hz": None,
-        "power_watts": None,
-        "prf_hz": None,
-        "pulse_width_s": None,
-        "prf_stagger": None,
-        "resolve_range_ambiguity": None,
-        "instrumented_range_km": None,
-        "scan_rate_rpm": None,  # pre-4.0 place of antenna.scan_rate_rpm
-        "system_losses_db": None,
-        "antenna": {
-            "gain_db": None,
-            "beamwidth_az_deg": None,
-            "beamwidth_el_deg": None,
-            "polarization_tilt_deg": None,
-            "sidelobe_db": None,
-            "scan_type": None,
-            "scan_rate_rpm": None,
-            "scan_rate_deg_s": None,
-            "sector_az_min_deg": None,
-            "sector_az_max_deg": None,
-            "scan_speed_deg_s": None,
-            "stare_azimuth_deg": None,
-            "pattern": None,
-            "elevation_pattern": None,
-            "elevation_boresight_deg": None,
-            "elevation_min_deg": None,
-            "elevation_max_deg": None,
-        },
-        "receiver": {
-            "noise_figure_db": None,
-            "bandwidth_hz": None,
-            "antenna_temperature_k": None,
-            "system_temperature_k": None,  # name used before 5.0
-            "full_scale_dbm": None,
-            "dynamic_range_db": None,
-        },
-        "position": _POSITION,
-        "height_above_terrain_m": None,
-        "velocity": _VELOCITY,
-    },
+    "radar": _RADAR,
+    # Several radars watching the same scene, in place of ``radar``. The first
+    # is the one the displays show at start.
+    "radars": [_RADAR],
+    "network": {"link_delay_ms": None},
     "targets": [
         {
             "name": None,

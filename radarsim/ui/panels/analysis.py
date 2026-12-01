@@ -126,7 +126,7 @@ class CoveragePanel(QWidget):
             return
         params = self.probe.values()
         try:
-            probe = self.c.call(probe_engine)
+            probe = self.c.call(lambda engine: probe_engine(engine.viewed_engine))
         except Exception as exc:
             self.result.setText(str(exc))
             return
@@ -205,7 +205,7 @@ class MonteCarloPanel(QWidget):
         ranges = np.linspace(params["max_range_m"] / self.points.value(), params["max_range_m"], int(self.points.value()))
         looks = int(self.looks.value())
         try:
-            probe = self.c.call(probe_engine)
+            probe = self.c.call(lambda engine: probe_engine(engine.viewed_engine))
         except Exception as exc:
             self.c.notice.emit(str(exc), "error")
             return

@@ -4,7 +4,9 @@ Plan position indicator.
 North-up polar display centred on the radar (km). Layers, bottom to top:
 range/bearing grid, sector limits, beam afterglow and sweep line, jamming
 strobes, detection plots (fading over one revisit period), track symbols with
-history and velocity leaders, ground truth (optional), selection ring.
+history and velocity leaders, ground truth (optional), selection ring. In a
+network the other radars, their bearings on jammers, the fused tracks and the
+jammer fixes are drawn over the picture of the radar on display.
 Positions are extrapolated between simulation frames so motion stays smooth
 at the display refresh rate.
 """
@@ -84,6 +86,26 @@ class PPIView(ScopeView):
         self.plot.addItem(self._truth)
         self._selection = pg.ScatterPlotItem(size=22, symbol="o", pen=pen(p.accent, 1.5), brush=None)
         self.plot.addItem(self._selection)
+
+        # Network layer
+        self._net_cover = self.plot.plot(
+            pen=pen(p.friend, 1.0, 0.35, style=Qt.PenStyle.DotLine), connect="finite"
+        )
+        self._net_bearings = self.plot.plot(
+            pen=pen(p.hostile, 1.0, 0.55, style=Qt.PenStyle.DashLine), connect="finite"
+        )
+        self._net_radars = pg.ScatterPlotItem(size=11, symbol="t1", pen=pen(p.friend, 1.4), brush=None)
+        self.plot.addItem(self._net_radars)
+        self._net_tracks = pg.ScatterPlotItem(size=5, symbol="s", pen=None, brush=pg.mkBrush(qcolor(p.friend, 0.6)))
+        self.plot.addItem(self._net_tracks)
+        self._fused = pg.ScatterPlotItem(size=15, symbol="d", pen=pen(p.friend, 1.5), brush=None)
+        self.plot.addItem(self._fused)
+        self._fix_ellipses = self.plot.plot(pen=pen(p.hostile, 1.2, 0.9), connect="finite")
+        self._fixes = pg.ScatterPlotItem(size=13, symbol="+", pen=pen(p.hostile, 1.6), brush=None)
+        self.plot.addItem(self._fixes)
+        self._ghosts = pg.ScatterPlotItem(size=11, symbol="+", pen=pen(p.hostile, 1.0, 0.45), brush=None)
+        self.plot.addItem(self._ghosts)
+        self._net_labels: Dict[str, pg.TextItem] = {}
 
         self._range_labels: List[pg.TextItem] = []
         self._bearing_labels: List[pg.TextItem] = []
@@ -178,10 +200,15 @@ class PPIView(ScopeView):
     def reset(self) -> None:
         super().reset()
         self._plots.clear()
-        for item in list(self._name_labels.values()) + list(self._track_labels.values()):
+        for item in (
+            list(self._name_labels.values())
+            + list(self._track_labels.values())
+            + list(self._net_labels.values())
+        ):
             self.plot.removeItem(item)
         self._name_labels.clear()
         self._track_labels.clear()
+        self._net_labels.clear()
         self._last_frame = None
 
     def ingest(self, frame: FrameState) -> None:
@@ -253,6 +280,71 @@ class PPIView(ScopeView):
         )
         self._render_tracks(frame, extrapolate_s, p)
         self._render_truth(frame, extrapolate_s, p)
+        self._render_network(frame, extrapolate_s, p)
+
+    def _render_network(self, frame: FrameState, dt: float, p) -> None:
+        network = frame.network
+        cover_x, cover_y, line_x, line_y = [], [], [], []
+        radar_x, radar_y, track_x, track_y = [], [], [], []
+        fused_x, fused_y, fix_x, fix_y, ghost_x, ghost_y, ell_x, ell_y = [], [], [], [], [], [], [], []
+        labels: Dict[str, Tuple[float, float, str, str]] = {}
+        circle = np.linspace(0.0, 2.0 * np.pi, 73)
+        if network is not None:
+            for other in network.others:
+                ox, oy = _xy_km(other.position)
+                radar_x.append(ox)
+                radar_y.append(oy)
+                reach = other.range_m / 1000.0
+                cover_x += list(ox + reach * np.sin(circle)) + [np.nan]
+                cover_y += list(oy + reach * np.cos(circle)) + [np.nan]
+                labels[f"radar:{other.index}"] = (ox, oy, other.name, p.friend)
+                for bearing in other.strobes:
+                    line_x += [ox, ox + reach * np.sin(bearing), np.nan]
+                    line_y += [oy, oy + reach * np.cos(bearing), np.nan]
+                for x_m, y_m in other.tracks:
+                    track_x.append(x_m / 1000.0)
+                    track_y.append(y_m / 1000.0)
+            for fused in network.fused_tracks:
+                if len(set(fused.sources)) < 2:
+                    continue  # seen by one site: its own symbol says so
+                x = (fused.position[0] + fused.velocity[0] * dt) / 1000.0
+                y = (fused.position[1] + fused.velocity[1] * dt) / 1000.0
+                fused_x.append(x)
+                fused_y.append(y)
+                labels[f"fused:{fused.fused_id}"] = (x, y, f"F{fused.fused_id}", p.friend)
+            for fix in network.jammer_fixes:
+                x, y = fix.position[0] / 1000.0, fix.position[1] / 1000.0
+                if fix.ambiguous:
+                    ghost_x.append(x)
+                    ghost_y.append(y)
+                    continue
+                fix_x.append(x)
+                fix_y.append(y)
+                labels[f"fix:{fix.fix_id}"] = (x, y, f"J{fix.fix_id}", p.hostile)
+                covariance = np.array(fix.covariance)
+                if np.all(np.isfinite(covariance)) and covariance[0][0] > 0.0:
+                    values, vectors = np.linalg.eigh(covariance)
+                    radii = 2.0 * np.sqrt(np.clip(values, 0.0, None)) / 1000.0  # 2-sigma
+                    points = vectors @ np.vstack([radii[0] * np.cos(circle), radii[1] * np.sin(circle)])
+                    ell_x += list(x + points[0]) + [np.nan]
+                    ell_y += list(y + points[1]) + [np.nan]
+        self._net_cover.setData(cover_x, cover_y)
+        self._net_bearings.setData(line_x, line_y)
+        self._net_radars.setData(radar_x, radar_y)
+        self._net_tracks.setData(track_x, track_y)
+        self._fused.setData(fused_x, fused_y)
+        self._fixes.setData(fix_x, fix_y)
+        self._ghosts.setData(ghost_x, ghost_y)
+        self._fix_ellipses.setData(ell_x, ell_y)
+        for key in [k for k in self._net_labels if k not in labels]:
+            self.plot.removeItem(self._net_labels.pop(key))
+        for key, (x, y, text, colour) in labels.items():
+            item = self._net_labels.get(key)
+            if item is None:
+                item = self.label(text, colour, 9)
+                item.setAnchor((1.2, 1.1) if key.startswith("fused") else (-0.2, 1.1))
+                self._net_labels[key] = item
+            item.setPos(x, y)
 
     def _update_afterglow(self, radar, azimuth, rx, ry, r_max, p) -> None:
         path = QPainterPath()

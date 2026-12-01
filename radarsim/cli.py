@@ -21,6 +21,29 @@ from radarsim.io.scenario_loader import ScenarioLoader, builtin_scenarios, resol
 from radarsim.simulation.engine import DetectionResult
 
 
+def _print_radar_table(engine, stream: TextIO) -> None:
+    """Looks, detections and tracks of one radar."""
+    looks_by_target: Dict[int, List[DetectionResult]] = {}
+    for result in engine.log.detection_history:
+        looks_by_target.setdefault(result.target_id, []).append(result)
+    print(
+        f"{'object':<26}{'looks':>7}{'det':>6}{'Pd':>7}{'first det [s]':>15}{'median SNR [dB]':>17}",
+        file=stream,
+    )
+    for target in engine.targets:
+        looks = looks_by_target.get(target.target_id, [])
+        detections = [r for r in looks if r.is_detected]
+        pd = len(detections) / len(looks) if looks else 0.0
+        first = f"{detections[0].time:.1f}" if detections else "-"
+        snr = f"{np.median([r.snr_db for r in looks]):.1f}" if looks else "-"
+        print(
+            f"{target.name[:25]:<26}{len(looks):>7}{len(detections):>6}{pd:>7.2f}{first:>15}{snr:>17}",
+            file=stream,
+        )
+    confirmed = [t for t in engine.tracks if t.status.value == "confirmed"]
+    print(f"tracks: {len(engine.tracks)} ({len(confirmed)} confirmed)", file=stream)
+
+
 def run_headless(
     scenario_path: str,
     duration_s: Optional[float] = None,
@@ -39,35 +62,35 @@ def run_headless(
     engine = loader.create_simulation_engine()
     if seed is not None:
         engine.seed = seed
-        engine.rng = np.random.default_rng(seed)
     duration = config.duration_s if duration_s is None else duration_s
 
     started = time.perf_counter()
     log = engine.run(duration)
     elapsed = time.perf_counter() - started
 
-    looks_by_target: Dict[int, List[DetectionResult]] = {}
-    for result in log.detection_history:
-        looks_by_target.setdefault(result.target_id, []).append(result)
-
     print(f"{config.name}  ({duration:g} s simulated in {elapsed:.2f} s)", file=stream)
-    print(
-        f"{'object':<26}{'looks':>7}{'det':>6}{'Pd':>7}{'first det [s]':>15}{'median SNR [dB]':>17}",
-        file=stream,
-    )
-    for target in engine.targets:
-        looks = looks_by_target.get(target.target_id, [])
-        detections = [r for r in looks if r.is_detected]
-        pd = len(detections) / len(looks) if looks else 0.0
-        first = f"{detections[0].time:.1f}" if detections else "-"
-        snr = f"{np.median([r.snr_db for r in looks]):.1f}" if looks else "-"
+    for member in engine.network_engines:
+        if engine.peers:
+            print(f"\n{member.radar.radar_id}", file=stream)
+        _print_radar_table(member, stream)
+
+    if engine.peers and engine.network is not None:
+        shared = [t for t in engine.fused_tracks if len(set(t.source_nodes)) > 1]
         print(
-            f"{target.name[:25]:<26}{len(looks):>7}{len(detections):>6}{pd:>7.2f}{first:>15}{snr:>17}",
+            f"\nnetwork: {len(engine.fused_tracks)} fused tracks ({len(shared)} held by more than "
+            f"one radar), link delay {engine.network.latency.delay_s * 1000.0:g} ms",
             file=stream,
         )
-
-    confirmed = [t for t in engine.tracks if t.status.value == "confirmed"]
-    print(f"tracks: {len(engine.tracks)} ({len(confirmed)} confirmed)", file=stream)
+        for fix in engine.jammer_fixes:
+            where = f"({fix.position[0] / 1000.0:.1f}, {fix.position[1] / 1000.0:.1f}) km"
+            if fix.ambiguous:
+                print(f"bearings cross at {where}: jammer or ghost", file=stream)
+            else:
+                print(
+                    f"jammer J{fix.fix_id} at {where} +/- {fix.sigma_m / 1000.0:.1f} km"
+                    f"  [{', '.join(sorted(set(fix.node_ids)))}]",
+                    file=stream,
+                )
 
     if out_path:
         rows = [r.to_dict() for r in log.detection_history]

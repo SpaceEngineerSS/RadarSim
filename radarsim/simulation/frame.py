@@ -120,6 +120,49 @@ class RangeDopplerFrame:
 
 
 @dataclass(frozen=True)
+class NetworkRadarFrame:
+    """Another radar of the network, as the one on display sees it on the map."""
+
+    index: int  # position in ``engine.network_engines``
+    name: str
+    position: Vec3
+    antenna_azimuth: float
+    scan_rate_rpm: float
+    range_m: float  # instrumented range
+    tracks: Tuple[Vec2, ...]  # its established tracks
+    strobes: Tuple[float, ...]  # bearings on jammers it currently reports [rad]
+
+
+@dataclass(frozen=True)
+class FusedTrackFrame:
+    fused_id: int
+    position: Vec2
+    velocity: Vec2
+    covariance: Tuple[Tuple[float, float], Tuple[float, float]]
+    sources: Tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class JammerFixFrame:
+    fix_id: int
+    position: Vec2
+    covariance: Tuple[Tuple[float, float], Tuple[float, float]]
+    sigma_m: float
+    ambiguous: bool
+    sources: Tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class NetworkFrame:
+    viewed: int  # index of the radar on display
+    names: Tuple[str, ...]  # every radar, in order
+    others: Tuple[NetworkRadarFrame, ...]
+    fused_tracks: Tuple[FusedTrackFrame, ...]
+    jammer_fixes: Tuple[JammerFixFrame, ...]
+    link_delay_ms: float
+
+
+@dataclass(frozen=True)
 class FrameState:
     time: float
     dt: float
@@ -133,6 +176,7 @@ class FrameState:
     looks: int = 0
     detections: int = 0
     settings: dict = field(default_factory=dict)
+    network: Optional[NetworkFrame] = None
 
     def target(self, target_id: int) -> Optional[TargetFrame]:
         return next((t for t in self.targets if t.target_id == target_id), None)
@@ -158,7 +202,18 @@ def build_frame(engine, dt: float, include_rd_map: bool = True) -> FrameState:
 
     Several steps may run between two frames; the looks and detections made
     in all of them are reported, and the engine's pending lists are emptied.
+
+    In a network the frame shows the radar chosen by ``engine.view_index``; the
+    other radars, the fused tracks and the jammer fixes are in ``network``.
     """
+    leader = engine
+    if leader.peers:
+        members = leader.network_engines
+        engine = leader.viewed_engine
+        for member in members:
+            if member is not engine:  # nobody reads what the others collected
+                member.pending_looks.clear()
+                member.pending_plots.clear()
     radar = engine.radar
     radar_frame = RadarFrame(
         name=str(radar.radar_id),
@@ -285,7 +340,7 @@ def build_frame(engine, dt: float, include_rd_map: bool = True) -> FrameState:
         targets=tuple(targets),
         tracks=tuple(tracks),
         false_targets=false_targets,
-        events=tuple(engine.events),
+        events=tuple(leader.events),
         plots=plots,
         rd_map=rd_frame,
         looks=int(engine.log.total_opportunities),
@@ -301,4 +356,71 @@ def build_frame(engine, dt: float, include_rd_map: bool = True) -> FrameState:
             "cfar_loss_db": float(engine.cfar_loss_db),
             "pfa": float(engine.probability_false_alarm),
         },
+        network=_network_frame(leader, engine) if leader.peers else None,
+    )
+
+
+def _covariance_2x2(matrix) -> Tuple[Tuple[float, float], Tuple[float, float]]:
+    block = np.asarray(matrix, dtype=float)[:2, :2]
+    block = np.where(np.isfinite(block), block, 0.0)
+    return (_vec(block[0]), _vec(block[1]))
+
+
+def _network_frame(leader, viewed) -> NetworkFrame:
+    members = leader.network_engines
+    now = leader.current_time
+    held = leader.network.nodes if leader.network is not None else {}
+    others = []
+    for index, member in enumerate(members):
+        if member is viewed:
+            continue
+        radar = member.radar
+        node = held.get(radar.radar_id)
+        strobes = () if node is None else tuple(
+            float(strobe.bearing_rad)
+            for strobe in node.strobes
+            if 0.0 <= now - strobe.timestamp <= leader.network.max_strobe_age_s
+        )
+        others.append(
+            NetworkRadarFrame(
+                index=index,
+                name=str(radar.radar_id),
+                position=_vec(radar.position),
+                antenna_azimuth=float(radar.antenna_azimuth),
+                scan_rate_rpm=float(radar.scan_rate_rpm),
+                range_m=float(radar.instrumented_range_m),
+                tracks=tuple(
+                    _vec(track.position) for track in member.track_manager.get_confirmed_tracks()
+                )
+                if member.track_manager is not None
+                else (),
+                strobes=strobes,
+            )
+        )
+    return NetworkFrame(
+        viewed=members.index(viewed),
+        names=tuple(str(member.radar.radar_id) for member in members),
+        others=tuple(others),
+        fused_tracks=tuple(
+            FusedTrackFrame(
+                fused_id=int(track.fused_id),
+                position=_vec(track.state[:2]),
+                velocity=_vec(track.state[2:4]),
+                covariance=_covariance_2x2(track.covariance),
+                sources=tuple(track.source_nodes),
+            )
+            for track in leader.fused_tracks
+        ),
+        jammer_fixes=tuple(
+            JammerFixFrame(
+                fix_id=int(fix.fix_id),
+                position=_vec(fix.position),
+                covariance=_covariance_2x2(fix.covariance),
+                sigma_m=float(fix.sigma_m) if np.isfinite(fix.sigma_m) else float("inf"),
+                ambiguous=bool(fix.ambiguous),
+                sources=tuple(fix.node_ids),
+            )
+            for fix in leader.jammer_fixes
+        ),
+        link_delay_ms=float(leader.network.latency.delay_s * 1000.0) if leader.network else 0.0,
     )

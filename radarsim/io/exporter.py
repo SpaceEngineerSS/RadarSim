@@ -49,6 +49,10 @@ def scenario_dict(
         "environment": _environment(engine),
         "simulation": _simulation(engine),
     }
+    if engine.peers:
+        del data["radar"]
+        data["radars"] = [_radar(member) for member in engine.network_engines]
+        data["network"] = {"link_delay_ms": float(engine.network.latency.delay_s * 1000.0)}
     chaff, decoys = [], []
     for target in engine.targets:
         state = engine._initial_target_states.get(target.target_id, target.state)

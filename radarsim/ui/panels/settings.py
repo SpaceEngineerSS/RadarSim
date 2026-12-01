@@ -17,6 +17,7 @@ from ..widgets import ChoiceBox, NumberField, Section, ToggleSwitch
 
 def engine_snapshot(engine) -> Dict[str, Any]:
     """Values shown in the settings panel (called on the simulation thread)."""
+    engine = engine.viewed_engine
     radar = engine.radar
     return {
         "frequency_hz": radar.frequency_hz,

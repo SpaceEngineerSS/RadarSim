@@ -339,6 +339,8 @@ class ScenarioConfig:
     tracker_process_noise_mps2: float = 10.0
     tracker_confirm_hits: int = 3
     tracker_max_misses: int = 3
+    extra_radars: List[RadarConfig] = field(default_factory=list)
+    link_delay_ms: float = 100.0
     tracker_filter: str = "kalman"
     tracker_association: str = "gnn"
     tracker_confirm_window: Optional[int] = None
@@ -380,6 +382,7 @@ class ScenarioLoader:
         self.data: Dict[str, Any] = {}
         self.warnings: List[str] = []
         self._config: Optional[ScenarioConfig] = None
+        self._terrain: Any = None
 
         if filepath:
             self.load(filepath)
@@ -438,13 +441,19 @@ class ScenarioLoader:
         targets = primaries + self._parse_expendables(primaries)
 
         seed = sim.get("seed", scenario.get("seed"))
+        radars = self._parse_radars()
+        link_delay_ms = float(self._section("network").get("link_delay_ms", 100.0))
+        if link_delay_ms < 0.0:
+            raise ValueError("network.link_delay_ms cannot be negative")
         cfar_type = cfar.get("type")
         return ScenarioConfig(
             name=scenario.get("name", "Unnamed Scenario"),
             description=scenario.get("description", ""),
             duration_s=float(scenario.get("duration_seconds", 180)),
             update_rate_hz=float(scenario.get("update_rate_hz", 30)),
-            radar=self._parse_radar(),
+            radar=radars[0],
+            extra_radars=radars[1:],
+            link_delay_ms=link_delay_ms,
             targets=targets,
             environment=self._parse_environment(),
             enable_atmospheric_loss=bool(sim.get("enable_atmospheric_loss", True)),
@@ -487,8 +496,26 @@ class ScenarioLoader:
             ),
         )
 
-    def _parse_radar(self) -> RadarConfig:
-        radar = self._section("radar")
+    def _parse_radars(self) -> List[RadarConfig]:
+        """The radar of the scenario, or every radar of its ``radars`` list."""
+        listed = self.data.get("radars")
+        if not listed:
+            return [self._parse_radar(self._section("radar"))]
+        if self.data.get("radar"):
+            raise ValueError("a scenario has either 'radar' or 'radars', not both")
+        radars = []
+        for index, mapping in enumerate(listed):
+            if not isinstance(mapping, dict):
+                raise ValueError(f"'radars[{index}]' must be a mapping")
+            named = dict(mapping)
+            named.setdefault("name", f"Radar {index + 1}")
+            radars.append(self._parse_radar(named))
+        names = [radar.name for radar in radars]
+        if len(set(names)) != len(names):
+            raise ValueError("every radar of 'radars' needs its own name")
+        return radars
+
+    def _parse_radar(self, radar: Dict[str, Any]) -> RadarConfig:
         antenna = radar.get("antenna") or {}
         receiver = radar.get("receiver") or {}
         pulse_width_s = float(radar.get("pulse_width_s", 1e-6))
@@ -773,7 +800,17 @@ class ScenarioLoader:
         """
         if not self._config:
             raise ValueError("No scenario loaded. Call load() first.")
+        engine = self._create_engine(self._config.radar, peer=False)
+        for radar_config in self._config.extra_radars:
+            engine.add_peer(self._create_engine(radar_config, peer=True), self._config.link_delay_ms)
+        return engine
 
+    def _create_engine(self, rc: RadarConfig, peer: bool):
+        """
+        One engine for the radar ``rc``. A peer gets no targets of its own: it
+        takes them, and the terrain, from the engine it joins.
+        """
+        assert self._config is not None
         from radarsim.physics.rcs import SwerlingModel
         from radarsim.physics.terrain import (
             TerrainConfig,
@@ -792,8 +829,8 @@ class ScenarioLoader:
 
         cfg = self._config
         env = cfg.environment
-        terrain = None
-        if env.terrain is not None:
+        terrain = self._terrain if peer else None
+        if env.terrain is not None and not peer:
             spec = env.terrain
             if spec.preset == "flat":
                 terrain = create_flat_terrain()
@@ -814,7 +851,7 @@ class ScenarioLoader:
                     )
                 )
 
-        rc = cfg.radar
+        self._terrain = terrain
         radar_position = np.array(rc.position, dtype=np.float64)
         if rc.height_above_terrain_m is not None:
             # Heights are above mean sea level; mount the antenna on the terrain.
@@ -899,7 +936,7 @@ class ScenarioLoader:
 
         engine = SimulationEngine(
             radar=radar,
-            targets=targets,
+            targets=[] if peer else targets,
             dt=1.0 / cfg.update_rate_hz,
             enable_atmospheric=cfg.enable_atmospheric_loss,
             range_noise_std_m=cfg.range_noise_std_m,
@@ -978,7 +1015,7 @@ class ScenarioLoader:
             engine.track_manager.filter_type = cfg.tracker_filter
             engine.track_manager.association = cfg.tracker_association
             engine.track_manager.confirm_window = window
-        if any(t.has_ecm for t in cfg.targets):
+        if not peer and any(t.has_ecm for t in cfg.targets):
             # Scenario jammers radiate from the start, each with its own technique.
             engine.set_ecm_mode(True)
         return engine

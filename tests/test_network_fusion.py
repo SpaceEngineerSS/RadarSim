@@ -654,7 +654,7 @@ class TestNetworkManager:
         jammer_locs = nm.triangulate_jammers(current_time=0.1)
         assert len(jammer_locs) == 1
 
-        est_pos, _ = jammer_locs[0]
+        est_pos = jammer_locs[0].position
         error = np.linalg.norm(est_pos - jammer_true)
         assert error < 100, f"Triangulation error {error:.1f}m"
 

@@ -83,6 +83,9 @@ class Tactical3DView(QWidget):
     def set_selected(self, target_id) -> None:
         self.selected_id = target_id
 
+    def ingest(self, frame: FrameState) -> None:
+        """Plots are not drawn in this view."""
+
     def reset(self) -> None:
         self.selected_id = None
 

@@ -134,3 +134,43 @@ def test_recording_and_replay(app, window):
     assert spin(app, lambda: window.controller.replaying and window.controller.latest.targets)
     window.controller.close_replay()
     assert not window.controller.replaying
+
+
+def test_network_scenario_shows_the_other_radar_and_switches_between_them(app, window):
+    assert window.controller.load_scenario(str(SCENARIOS / "radar_network.yaml"))
+    window.controller.set_speed(8.0)
+    def picture():
+        frame = window.controller.latest
+        return None if frame is None else frame.network
+
+    assert spin(app, lambda: picture() is not None)
+    assert spin(app, lambda: picture() is not None and bool(picture().jammer_fixes), timeout=20.0)
+    network = window.controller.latest.network
+    assert network.names == ("North site", "South site") and network.viewed == 0
+    assert [other.name for other in network.others] == ["South site"]
+    assert spin(app, lambda: window.header.radar_choice.isVisible())
+    assert window.header.radar_choice.count() == 2
+
+    window.header.radar_choice.setCurrentIndex(1)
+    assert spin(app, lambda: picture() is not None and picture().viewed == 1)
+    assert window.controller.latest.radar.name == "South site"
+    assert window.controller.latest.network.viewed == 1
+    assert spin(app, lambda: window.settings_panel.frequency.value() == pytest.approx(3.1))
+    # A radar setting goes to the radar on display, the weather to both.
+    window.controller.set_radar(power_watts=123e3)
+    window.controller.set_engine(rain_rate_mm_hr=4.0)
+    powers = window.controller.call(lambda e: [m.radar.power_watts for m in e.network_engines])
+    rain = window.controller.call(lambda e: [m.rain_rate_mm_hr for m in e.network_engines])
+    assert powers == [400e3, 123e3] and rain == [4.0, 4.0]
+
+    assert window.controller.load_scenario(str(SCENARIOS / "basic_tracking.json"))
+    assert spin(app, lambda: window.controller.latest is not None and picture() is None)
+    assert spin(app, lambda: not window.header.radar_choice.isVisible())
+
+
+def test_every_view_takes_frames_with_plots(app, window):
+    # The window hands each frame with detections to every view, shown or not.
+    frame = window.controller.latest
+    for view in window.views.values():
+        view.ingest(frame)
+        view.reset()

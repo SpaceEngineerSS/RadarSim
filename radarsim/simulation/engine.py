@@ -65,6 +65,7 @@ from radarsim.tracking import Plot, TrackManager
 from radarsim.tracking.monopulse import MonopulseEstimator
 
 from .events import JAMMED_LOSS_DB, EventKind, SimEvent
+from .network_manager import FusedTrack, JammerFix, NetworkManager, NetworkTrack, StrobeReport
 from .objects import MotionModel, Radar, SimulationState, Target
 
 
@@ -282,6 +283,8 @@ RAIN_RAYLEIGH_MAX_FREQUENCY_GHZ = 12.0
 # Angle accuracy sigma = theta_3 / (k sqrt(2 SNR)); k = 1.6 is the slope of a
 # beam-splitting estimate on a scanning beam (Barton 2005, radar measurement).
 ANGLE_ERROR_SLOPE = 1.6
+# Jammer noise over receiver noise, beam on the jammer, that paints a strobe (6 dB).
+STROBE_MIN_JNR = 10.0**0.6
 
 # Target ids carried by plots that no target produced: noise and clutter.
 FALSE_ALARM_ID = -1
@@ -550,6 +553,17 @@ class SimulationEngine:
         )
         self.enable_tracking = True
 
+        # Other radars watching the same scene (see ``add_peer``). They are
+        # engines of their own that follow this one's clock and targets.
+        self.peers: List[SimulationEngine] = []
+        self.leader: Optional[SimulationEngine] = None
+        self.network: Optional[NetworkManager] = None
+        self.fused_tracks: List[FusedTrack] = []
+        self.jammer_fixes: List[JammerFix] = []
+        self.strobes: List[StrobeReport] = []  # bearings measured this step
+        self.view_index = 0  # which radar of the network the displays show
+        self._located_jammers: set = set()
+
         # ═══ ADVANCED MODULE STATE (LPI & Fusion) ═══
         # These are set by the GUI via SimulationThread.set_lpi_mode() / set_fusion_mode()
         self.lpi_enabled = False
@@ -646,6 +660,9 @@ class SimulationEngine:
         self._seed = value
         self.rng = np.random.default_rng(value)
         self._alarm_rng = self._spawn_alarm_rng(value)
+        for index, peer in enumerate(self.peers, start=1):
+            # Each radar has its own receiver noise: its own stream.
+            peer.seed = None if value is None else value + index
 
     @property
     def receiver_full_scale_power_watts(self) -> float:
@@ -687,6 +704,130 @@ class SimulationEngine:
             return False
         ks = 2.0 * np.pi * frequency_ghz * 1e9 / SPEED_OF_LIGHT * self.ground_rms_height_m
         return OH1992_MIN_KS <= ks <= OH1992_MAX_KS
+
+    # ------------------------------------------------------------ network
+
+    def add_peer(self, peer: "SimulationEngine", link_delay_ms: float = 100.0) -> None:
+        """
+        Add another radar that watches this engine's scene.
+
+        ``peer`` is a complete engine with its own radar, receiver, random
+        stream and tracker. From now on it takes its targets, clock and jammer
+        switch from this engine and is stepped by it. After every step the
+        radars send their established tracks and their bearings on noise
+        jammers over a link with ``link_delay_ms`` of delay; the fused picture
+        is in ``fused_tracks`` and ``jammer_fixes``.
+        """
+        if peer is self or peer.leader is not None or peer.peers or self.leader is not None:
+            raise ValueError("a peer must be a separate engine that leads and follows no other")
+        names = {engine.radar.radar_id for engine in self.network_engines}
+        if peer.radar.radar_id in names:
+            raise ValueError(f"radar id '{peer.radar.radar_id}' is already in the network")
+        if abs(peer.dt - self.dt) > 1e-12:
+            raise ValueError("every radar of a network must use the same time step")
+        if self.network is None:
+            self.network = NetworkManager(link_delay_ms=link_delay_ms)
+            self.network.register_node(self.radar.radar_id, self.radar.position[:2])
+        peer.leader = self
+        peer._adopt_scene(self)
+        self.peers.append(peer)
+        peer.seed = None if self.seed is None else self.seed + len(self.peers)
+        self.network.register_node(peer.radar.radar_id, peer.radar.position[:2])
+        # A bearing is renewed once per revolution of the radar that took it.
+        slowest = max(engine.radar.revisit_period_s for engine in self.network_engines)
+        self.network.max_strobe_age_s = max(2.0, 1.5 * slowest)
+
+    @property
+    def network_engines(self) -> List["SimulationEngine"]:
+        """This engine and its peers."""
+        return [self, *self.peers]
+
+    @property
+    def viewed_engine(self) -> "SimulationEngine":
+        """The engine of the radar the displays show (``view_index``)."""
+        members = self.network_engines
+        return members[min(max(self.view_index, 0), len(members) - 1)]
+
+    def _adopt_scene(self, leader: "SimulationEngine") -> None:
+        """Take the leader's targets (the same objects) and its jammer switch."""
+        ids = {target.target_id for target in leader.targets}
+        if self.targets is not leader.targets or set(self.state.targets) != ids:
+            self.targets = leader.targets
+            self.state.targets = {target.target_id: target for target in leader.targets}
+        if (self.ecm_active, self.ecm_type) != (leader.ecm_active, leader.ecm_type):
+            self.set_ecm_mode(leader.ecm_active, leader.ecm_type)
+
+    def _strobe_reports(self, jammers: List[Dict[str, Any]]) -> List[StrobeReport]:
+        """
+        Bearings on the noise jammers the beam swept this step.
+
+        A jammer whose noise stands 6 dB above the receiver's own with the beam
+        on it paints a strobe. Its centre is read to the beamwidth over
+        1.6 sqrt(2 J/N), as the angle of an echo is, but no better than a
+        twentieth of the beamwidth: the strobe of a strong jammer is as wide as
+        the main lobe and its edges are set by the pattern, not by noise.
+        """
+        radar = self.radar
+        noise_watts = noise_power_watts(
+            radar.antenna_temperature_k, radar.receiver_bandwidth_hz, radar.noise_figure_db
+        )
+        reports = []
+        for jammer in jammers:
+            ratio = jammer["on_axis_watts"] / noise_watts
+            if ratio < STROBE_MIN_JNR or not self._beam_swept(jammer["azimuth"]):
+                continue
+            sigma = max(
+                radar.beamwidth_rad / (ANGLE_ERROR_SLOPE * np.sqrt(2.0 * ratio)),
+                radar.beamwidth_rad / 20.0,
+            )
+            reports.append(
+                StrobeReport(
+                    node_id=radar.radar_id,
+                    radar_position=np.array(radar.position[:2], dtype=float),
+                    bearing_rad=float(jammer["azimuth"] + sigma * self.rng.standard_normal()),
+                    timestamp=self.current_time,
+                    jsr_db=float(10.0 * np.log10(ratio)),
+                    bearing_sigma_rad=float(sigma),
+                )
+            )
+        return reports
+
+    def _network_cycle(self) -> None:
+        """Send every radar's tracks and bearings over the link and fuse what has arrived."""
+        network = self.network
+        assert network is not None
+        now = self.current_time
+        for engine in self.network_engines:
+            node_id = engine.radar.radar_id
+            network.nodes[node_id].position_xy = np.array(engine.radar.position[:2], dtype=float)
+            if engine.track_manager is not None and engine.enable_tracking:
+                tracks = []
+                for track in engine.track_manager.get_confirmed_tracks():
+                    covariance = np.asarray(track.state.P, dtype=float)[:4, :4]
+                    tracks.append(
+                        NetworkTrack(
+                            track_id=f"{node_id}:{track.id}",
+                            node_id=node_id,
+                            state=np.asarray(track.state.x, dtype=float)[:4],
+                            covariance=0.5 * (covariance + covariance.T),
+                            timestamp=now,
+                        )
+                    )
+                network.submit_tracks(node_id, tracks, now)
+            if engine.strobes:
+                network.submit_strobes(node_id, engine.strobes, now)
+        self.fused_tracks = list(network.fuse(now))
+        instrumented = max(engine.radar.instrumented_range_m for engine in self.network_engines)
+        self.jammer_fixes = list(network.triangulate_jammers(now, max_range_m=2.0 * instrumented))
+        for fix in self.jammer_fixes:
+            if fix.ambiguous or fix.fix_id in self._located_jammers:
+                continue
+            self._located_jammers.add(fix.fix_id)
+            self._emit(
+                EventKind.JAMMER_LOCATED,
+                f"Jammer located by {' and '.join(sorted(set(fix.node_ids)))}, "
+                f"+/- {fix.sigma_m / 1000.0:.1f} km",
+            )
 
     def add_target(self, target: Target) -> None:
         """Add a target to the simulation."""
@@ -2205,7 +2346,13 @@ class SimulationEngine:
         # 1. Update all object kinematics
         previous_time = self.current_time
         self.events = []
-        self.state.update_all(dt)
+        if self.leader is None:
+            self.state.update_all(dt)
+        else:
+            # The leader has already moved the targets; only the antenna turns.
+            self._adopt_scene(self.leader)
+            self.state.time = self.leader.state.time
+            self.radar.update(dt)
         self.current_time = self.state.time
         for target in self.targets:
             if target.active_from_s > 0.0 and previous_time < target.active_from_s <= self.current_time:
@@ -2218,6 +2365,7 @@ class SimulationEngine:
         self._frame_count += 1
         tracker_plots: List[DetectionResult] = []
         jammers = self._jammer_states()
+        self.strobes = self._strobe_reports(jammers) if (self.peers or self.leader) else []
         staring = self.scan_gated_detection and self.radar.scan_rate_rad_s <= 0.0
 
         # 2. One dwell on each target the beam reaches
@@ -2351,6 +2499,19 @@ class SimulationEngine:
         # 6. Pulse-Doppler processing
         self._run_pulse_doppler()
 
+        # 7. The other radars of the network look at the same scene, then the
+        #    fusion centre works on what the link has delivered.
+        for peer in self.peers:
+            peer.step(dt)
+        if self.network is not None:
+            own_events = self.events
+            self.events = []
+            self._network_cycle()
+            if 0 < self.view_index <= len(self.peers):
+                # The displays follow another radar: its events, not this one's.
+                own_events = list(self.peers[self.view_index - 1].events)
+            self.events = own_events + self.events
+
         return results
 
     def run(self, duration_s: float) -> SimulationLog:
@@ -2378,12 +2539,13 @@ class SimulationEngine:
         self.radar.previous_antenna_azimuth = self._initial_antenna_azimuth
         self.radar.swept_legs = []
         self.radar._sector_direction = 1.0
-        for target in self.targets:
-            initial = self._initial_target_states.get(target.target_id)
-            if initial is not None:
-                target.state = copy.deepcopy(initial)
-            target.age_s = 0.0
-            target._position_history.clear()
+        if self.leader is None:
+            for target in self.targets:
+                initial = self._initial_target_states.get(target.target_id)
+                if initial is not None:
+                    target.state = copy.deepcopy(initial)
+                target.age_s = 0.0
+                target._position_history.clear()
         self.current_time = 0.0
         self.state = SimulationState(radar=self.radar)
         for target in self.targets:
@@ -2421,6 +2583,14 @@ class SimulationEngine:
         if was_jamming:
             # Rewinding restarts the jammers; it does not switch them off.
             self.set_ecm_mode(True, self.ecm_type)
+        self.strobes = []
+        self.fused_tracks = []
+        self.jammer_fixes = []
+        self._located_jammers = set()
+        for peer in self.peers:
+            peer.reset()
+        if self.network is not None:
+            self.network.reset()
 
     def _calculate_pd(
         self,
