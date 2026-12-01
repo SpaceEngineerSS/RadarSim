@@ -114,12 +114,12 @@ def target_scatterers(target_type: str, rcs_m2: float) -> Tuple[np.ndarray, np.n
         points.append((x, y))
         weights.append(weight)
 
-    for x in np.linspace(-0.5, 0.5, 11):
-        add(x * length, 0.0, 1.5 if abs(x) > 0.45 else 1.0)
+    for along in np.linspace(-0.5, 0.5, 11):
+        add(along * length, 0.0, 1.5 if abs(along) > 0.45 else 1.0)
     if target_type == "ship":
-        for x in np.linspace(-0.45, 0.45, 9):
+        for along in np.linspace(-0.45, 0.45, 9):
             for y in (-0.5, 0.5):
-                add(x * length, y * span, 0.8)
+                add(along * length, y * span, 0.8)
         for x in (-0.1, 0.0, 0.1):
             add(x * length, 0.0, 2.5)  # superstructure
     elif target_type == "missile":

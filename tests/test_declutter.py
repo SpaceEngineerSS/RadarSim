@@ -82,4 +82,4 @@ def test_guide_line_joins_symbol_and_label_only_when_they_are_apart():
     far = (40.0, -60.0, 100.0, -46.0)
     x0, y0, x1, y1 = guide_line((0.0, 0.0), far)
     assert (x1, y1) == (40.0, -46.0)
-    assert np.hypot(x0, y0) == 6.0
+    assert np.hypot(x0, y0) == pytest.approx(6.0)

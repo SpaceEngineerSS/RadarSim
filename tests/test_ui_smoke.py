@@ -143,10 +143,14 @@ def test_recording_and_replay(app, window):
     assert spin(app, lambda: window.controller.replaying and window.controller.latest.targets)
     # The replay shows what the radar showed: its plots and its tracks.
     window.controller.seek(recording.duration)
+    # The frame of the jump itself carries the plots of the last seconds; a
+    # frame of the replay timer after it would only have what is new.
+    jump = window.controller.latest
+    assert jump.time == pytest.approx(recording.times[-1])
+    assert jump.plots
     assert spin(app, lambda: window.controller.latest.time == pytest.approx(recording.times[-1]))
     last = window.controller.latest
     assert last.tracks and len(last.tracks) == len(recording.frame(recording.frame_count - 1).tracks)
-    assert last.plots  # the plots of the last seconds, handed over after the jump
     assert {t.name for t in last.targets} == {t.name for t in live.targets}
     window.controller.seek(0.0)
     assert spin(app, lambda: window.controller.latest.time == pytest.approx(recording.times[0]))
